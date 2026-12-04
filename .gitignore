@@ -1,0 +1,19 @@
+# colcon
+build/
+install/
+log/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# models: large, regenerate with `yolo export` (see docs/TESTING.md)
+models/
+*.onnx
+*.pt
+
+# test output
+out/
+captures/
+.DS_Store
