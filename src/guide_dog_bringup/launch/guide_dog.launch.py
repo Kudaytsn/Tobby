@@ -4,6 +4,8 @@
     ros2 launch guide_dog_bringup guide_dog.launch.py robot:=false # our nodes only
     ros2 launch guide_dog_bringup guide_dog.launch.py sign_reader:=false camera:=false
 
+Learned course (teach / follow): route.launch.py, which includes this file.
+
 The fake handle needs its own terminal (it reads keys):
     ros2 run pace_control handle_keyboard
 """

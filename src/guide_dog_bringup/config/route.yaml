@@ -1,0 +1,18 @@
+route:
+  ros__parameters:
+    spacing: 0.10            # m between recorded route points
+    joy_start_button: 0      # gamepad A = start / pause the route (-1 = off)
+    autostart: false         # true: drive off as soon as the position is known
+    pose_timeout: 1.0        # s without a fresh position -> stand still
+    follow:                  # see guide_nav/route.py (test changes with tools/route_sim.py)
+      speed: 0.30            # m/s on straight parts (walking pace: 0.3 slow .. 0.7 fast)
+      lookahead: 0.35        # m ahead it aims at: smaller = follows tighter but wobbles
+      max_turn: 1.2          # rad/s while driving
+      rotate_in_place_deg: 40.0   # sharper corner than this -> turn on the spot
+      rotate_done_deg: 15.0
+      rotate_speed: 0.9      # rad/s on the spot. TODO calibrate: slowest speed that still turns
+      goal_tolerance: 0.15   # m
+      slow_radius: 0.6       # m before the end: slow down
+      min_speed: 0.12        # m/s. TODO calibrate: slowest speed the wheels still move at
+      off_route: 0.8         # m from the route -> stop and say so
+      search_ahead: 1.5

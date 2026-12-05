@@ -1,0 +1,47 @@
+# Localisation in the saved map (lidar + wheel odometry). Based on Waveshare's
+# ugv_nav/param/amcl_teb.yaml; changed lines are marked.
+amcl:
+  ros__parameters:
+    use_sim_time: false
+    # Odometry noise. Skid steer slips when turning: if the position jumps or drifts in
+    # corners raise alpha1/alpha2 (rotation), on straights alpha3 (see docs/ROUTE.md).
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
+    base_frame_id: base_footprint
+    odom_frame_id: odom
+    global_frame_id: map
+    scan_topic: scan
+    map_topic: map
+    robot_model_type: "nav2_amcl::DifferentialMotionModel"
+    laser_model_type: likelihood_field
+    laser_likelihood_max_dist: 2.0
+    laser_min_range: 0.15     # CHANGED (-1): the LD19 sees the robot itself at 0.02 m
+    laser_max_range: 12.0     # CHANGED (100): LD19 range
+    max_beams: 90             # CHANGED (60)
+    min_particles: 300        # CHANGED (500): less CPU, the start pose is known
+    max_particles: 1500       # CHANGED (2000)
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    resample_interval: 1
+    update_min_d: 0.10        # CHANGED (0.25): correct the position every 10 cm ...
+    update_min_a: 0.10        # CHANGED (0.2):  ... or 6 deg
+    sigma_hit: 0.2
+    z_hit: 0.5
+    z_rand: 0.5
+    z_max: 0.05
+    z_short: 0.05
+    lambda_short: 0.1
+    do_beamskip: false
+    beam_skip_distance: 0.5
+    beam_skip_error_threshold: 0.9
+    beam_skip_threshold: 0.3
+    tf_broadcast: true
+    transform_tolerance: 1.0
+    save_pose_rate: 0.5
+    first_map_only: false
+    set_initial_pose: false   # CHANGED: route_node publishes /initialpose (START mark)

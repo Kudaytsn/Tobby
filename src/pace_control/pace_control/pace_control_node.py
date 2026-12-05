@@ -25,6 +25,9 @@ BRAKE (brake_drive: true): driving commands go THROUGH this node.
   Reverse and turning always pass, so you can back away / turn. No lidar for
   brake_scan_timeout s -> forward blocked. "Stop. Obstacle ahead." only when the
   brake stops you while pushing forward (once). brake_slow_down: true = old ramp.
+  ROUTE: /cmd_vel_nav (route follower, guide_nav/route_node.py) goes through the
+  same brake. Blocked -> it stands still (no turning either). Moving the joystick
+  takes over at once; the route gets the wheels back joy_hold s after you let go.
   DODGE (dodge: true): holding forward toward an obstacle closer than
   dodge_distance -> it steers itself to the smallest turn (15 deg steps, keeps the
   side it chose) whose path is free for dodge_clear m, slower while turning, and
@@ -86,6 +89,8 @@ class PaceControl(Node):
         self.declare_parameter('brake_drive', True)           # filter /cmd_vel_joy -> /cmd_vel
         self.declare_parameter('brake_in', '/cmd_vel_joy')
         self.declare_parameter('brake_out', '/cmd_vel')
+        self.declare_parameter('brake_in_nav', '/cmd_vel_nav')  # route follower, same brake
+        self.declare_parameter('joy_hold', 1.0)               # s the joystick keeps control after use
         self.declare_parameter('brake_slow_down', False)      # True: ramp down from slow_distance
         self.declare_parameter('brake_creep', 0.05)           # m/s, min speed in that ramp
         self.declare_parameter('brake_release', 0.15)         # m past stop_distance to un-block
@@ -157,7 +162,11 @@ class PaceControl(Node):
         self.pushing_blocked = False
         self.brake_scan_timeout = gp('brake_scan_timeout')
         self.last_scan_time = None
-        self.drive_cmd = None      # last command from the joystick
+        self.drive_cmd = None      # last command (joystick or route follower)
+        self.drive_nav = False     # ... it came from the route follower
+        self.joy_hold = gp('joy_hold')
+        self.joy_time = -1e9       # last time the joystick asked for movement
+        self.nav_time = -1e9       # last command from the route follower
         self.drive_sent = None     # forward speed we last sent to the wheels
         self.turn_gain = gp('turn_gain')
         self.dodge = gp('dodge')
@@ -183,6 +192,7 @@ class PaceControl(Node):
         if self.brake:
             self.cmd_pub = self.create_publisher(Twist, gp('brake_out'), 10)
             self.create_subscription(Twist, gp('brake_in'), self.on_drive, 10)
+            self.create_subscription(Twist, gp('brake_in_nav'), self.on_nav_drive, 10)
             self.create_timer(0.05, self.brake_tick)   # re-check while an obstacle approaches
             self.create_subscription(Odometry, gp('odom_topic'), self.on_odom, 10)
             self.get_logger().info(f'brake on: {gp("brake_in")} -> {gp("brake_out")}')
@@ -255,13 +265,20 @@ class PaceControl(Node):
             return max(x * f, min(x, self.brake_creep))
         return x
 
-    def drive_filter(self, x, z):
+    def drive_filter(self, x, z, nav=False):
         """Joystick (forward x m/s, turn z rad/s) -> what the wheels get, and a mode text.
         Pushing forward toward an obstacle: steer around it (smallest free turn,
-        keeping the side once chosen); no way round -> hard stop."""
+        keeping the side once chosen); no way round -> hard stop.
+        nav=True: the command is from the route follower: no turn_gain, no dodge,
+        and blocked means stand still."""
+        blocked = self.update_block()
+        if nav:
+            self.dodge_side, self.target_heading = 0, None
+            if x > 0.0 and blocked:
+                return 0.0, 0.0, 'STOP'
+            return (self.brake_forward(x) if x > 0.0 else x), z, ''
         user_turning = abs(z) > 0.15
         z *= self.turn_gain
-        blocked = self.update_block()
         if x < 0.0 or user_turning:                    # you steer / reverse: you're in charge
             self.target_heading = None
         if x <= 0.0:                                   # reverse / standing: always OK
@@ -329,8 +346,21 @@ class PaceControl(Node):
         self.odom_time = self.now_s()
 
     def on_drive(self, msg: Twist):
-        self.drive_cmd = msg
-        self.drive_time = self.now_s()
+        now = self.now_s()
+        moving = max(abs(msg.linear.x), abs(msg.linear.y), abs(msg.angular.z)) > 0.01
+        if moving:
+            self.joy_time = now
+        elif now - self.nav_time < 0.5 and now - self.joy_time > self.joy_hold:
+            return                 # joystick idle and the route follower is driving
+        self.drive_cmd, self.drive_nav, self.drive_time = msg, False, now
+        self.send_drive()
+
+    def on_nav_drive(self, msg: Twist):
+        now = self.now_s()
+        self.nav_time = now
+        if now - self.joy_time <= self.joy_hold:
+            return                 # the joystick has the wheels
+        self.drive_cmd, self.drive_nav, self.drive_time = msg, True, now
         self.send_drive()
 
     def brake_tick(self):
@@ -352,8 +382,8 @@ class PaceControl(Node):
     def send_drive(self):
         out = Twist()
         out.linear.x, out.angular.z, self.drive_mode = self.drive_filter(
-            self.drive_cmd.linear.x, self.drive_cmd.angular.z)
-        out.linear.y = self.drive_cmd.linear.y
+            self.drive_cmd.linear.x, self.drive_cmd.angular.z, nav=self.drive_nav)
+        out.linear.y = 0.0 if self.drive_nav else self.drive_cmd.linear.y
         self.drive_sent = out.linear.x
         self.cmd_pub.publish(out)
         now = self.now_s()                     # fallback heading estimate (no odom)

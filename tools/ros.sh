@@ -6,6 +6,16 @@
 #   bash ~/doggy_ws/tools/ros.sh loud        speaker to 100% (also done by setup and dog)
 #   bash ~/doggy_ws/tools/ros.sh setup       one-time: install our libraries + build doggy_ws (again after code changes)
 #   bash ~/doggy_ws/tools/ros.sh dog [args]  robot + all our nodes (guide_dog.launch.py), e.g.  ros.sh dog robot:=false
+#
+# Learned course (docs/ROUTE.md). NAME is optional (default: demo), launch switches may follow:
+#   bash ~/doggy_ws/tools/ros.sh teach [NAME]   drive the course by joystick: builds the map + records the route
+#   bash ~/doggy_ws/tools/ros.sh save [NAME]    2nd tab, BEFORE stopping teach: writes the map + route to disk
+#   bash ~/doggy_ws/tools/ros.sh follow [NAME]  drives the course by itself (gamepad A = start / pause)
+#   bash ~/doggy_ws/tools/ros.sh record [NAME]  re-record the route in the existing map (joystick)
+#   bash ~/doggy_ws/tools/ros.sh route          2nd tab: live route status (position, points, distance off)
+#   bash ~/doggy_ws/tools/ros.sh go | stop      2nd tab: start / pause the route without the gamepad
+#   bash ~/doggy_ws/tools/ros.sh odom           2nd tab: odometry check for calibration
+#
 #   bash ~/doggy_ws/tools/ros.sh <command>   run one command, e.g.  ros.sh ros2 topic echo /cmd_vel
 #
 # Ctrl-C stops everything it started.
@@ -59,6 +69,33 @@ bash /home/ws/doggy_ws/tools/container_setup.sh" ;;
     loud; health
     exec docker exec -it "$C" bash -c "$SETUP
 ros2 launch guide_dog_bringup guide_dog.launch.py $*" ;;
+  teach|record|follow)
+    MODE=$1; shift
+    NAME=demo
+    case "$1" in ""|*:=*) ;; *) NAME=$1; shift ;; esac
+    loud; health
+    exec docker exec -it "$C" bash -c "$SETUP
+ros2 launch guide_dog_bringup route.launch.py mode:=$MODE route:=$NAME $*" ;;
+  save)
+    D=/home/ws/doggy_ws/routes/${2:-demo}
+    exec docker exec -it "$C" bash -c "$SETUP
+mkdir -p $D && rm -f $D/map.yaml
+ros2 topic pub --once /route/cmd std_msgs/msg/String 'data: save' >/dev/null
+ros2 run nav2_map_server map_saver_cli -f $D/map --ros-args -p save_map_timeout:=10.0 -p map_subscribe_transient_local:=false
+[ -f $D/map.yaml ] || ros2 run nav2_map_server map_saver_cli -f $D/map
+echo; ls -la $D
+[ -f $D/map.yaml ] && [ -f $D/path.yaml ] && echo '[ros.sh] SAVED: map + route. Now Ctrl-C the teach tab.' \
+  || echo '[ros.sh] NOT complete (map.yaml and path.yaml must both be there): is teach still running?'" ;;
+  route)
+    exec docker exec -it "$C" bash -c "$SETUP
+ros2 topic echo /route/status --field data" ;;
+  go|stop)
+    WORD=$1; [ "$WORD" = go ] && WORD=start
+    exec docker exec -it "$C" bash -c "$SETUP
+ros2 topic pub --once /route/cmd std_msgs/msg/String 'data: $WORD'" ;;
+  odom)
+    exec docker exec -it "$C" bash -c "$SETUP
+python3 /home/ws/doggy_ws/tools/odom_check.py" ;;
   *)
     exec docker exec -it "$C" bash -c "$SETUP
 $*" ;;

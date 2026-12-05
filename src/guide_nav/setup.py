@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'guide_nav = guide_nav.guide_nav_node:main',
+            'route = guide_nav.route_node:main',
         ],
     },
 )
