@@ -77,7 +77,9 @@ class SignReader(Node):
             'scan_from_deg': 80.0,           # sweep starts here (left) ...
             'scan_to_deg': -80.0,            # ... and ends here (right)
             'scan_step_deg': 20.0,           # < camera_hfov_deg so views overlap
-            'scan_tilt_deg': 15.0,
+            'scan_tilt_deg': 15.0,           # tilt of the left-right sweep
+            'scan_up_down_deg': [45.0, -15.0],  # then these tilts straight ahead (up, down)
+            'camera_vfov_deg': 40.0,         # vertical field of view, to centre on text
             'settle_time': 0.5,              # s to wait after moving the gimbal
             'detect_width': 960,             # px: frame shrunk to this for the fast text check
             'min_text_height': 12,           # px (in detect_width image): smaller = ignored
@@ -106,6 +108,8 @@ class SignReader(Node):
         self.scan_from, self.scan_to = g('scan_from_deg'), g('scan_to_deg')
         self.scan_step = abs(g('scan_step_deg'))
         self.scan_tilt = g('scan_tilt_deg')
+        self.scan_up_down = list(g('scan_up_down_deg'))
+        self.vfov = g('camera_vfov_deg')
         self.settle_time = g('settle_time')
         self.detect_width = g('detect_width')
         self.min_text_h = g('min_text_height')
@@ -272,18 +276,25 @@ class SignReader(Node):
                 frames_lines.append(self.ocr_lines(frame))
         self.got_lines = vote_lines(frames_lines)
 
-    def scan_pans(self):
+    def scan_points(self):
+        """Quick sweep: LEFT -> RIGHT at scan_tilt, then UP and DOWN straight ahead."""
         step = self.scan_step if self.scan_to >= self.scan_from else -self.scan_step
         n = int(abs(self.scan_to - self.scan_from) // self.scan_step)
-        return [self.scan_from + i * step for i in range(n + 1)]
+        points = [(self.scan_from + i * step, self.scan_tilt) for i in range(n + 1)]
+        return points + [(0.0, t) for t in self.scan_up_down]
+
+    def elevation(self, box, height):
+        cy = (box[1] + box[3]) / 2
+        return self.tilt + (0.5 - cy / height) * self.vfov
 
     def read_job(self, auto):
         """Generator: each tick() runs it one step, so nothing blocks for long."""
         announced = []
-        pans = self.scan_pans() if self.gimbal_on else [None]
-        for pan in pans:
-            if pan is not None:                       # SCAN: fast text check here
-                self.point(pan, self.scan_tilt)
+        points = self.scan_points() if self.gimbal_on else [None]
+        for point in points:
+            if point is not None:                     # SCAN: fast text check here
+                pan, tilt = point
+                self.point(pan, tilt)
                 yield from self.wait(self.settle_time)
                 yield from self.new_frame()
                 frame = self.got_frame
@@ -292,10 +303,11 @@ class SignReader(Node):
                 boxes = text_boxes(self.ocr, frame, self.detect_width, self.min_text_h)
                 if not boxes:
                     continue
-                self.get_logger().info(f'text spotted at pan {pan:+.0f}')
+                self.get_logger().info(f'text spotted at pan {pan:+.0f} tilt {tilt:+.0f}')
                 if self.center_on_text:                # STOP: turn to the biggest text
                     big = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-                    self.point(self.bearing(big, frame.shape[1]), self.scan_tilt)
+                    h, w = frame.shape[:2]
+                    self.point(self.bearing(big, w), self.elevation(big, h))
                     yield from self.wait(self.settle_time)
 
             yield from self.read_here()               # READ
