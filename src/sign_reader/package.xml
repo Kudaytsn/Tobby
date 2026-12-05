@@ -3,7 +3,7 @@
 <package format="3">
   <name>sign_reader</name>
   <version>0.1.0</version>
-  <description>Reads signs from the pan-tilt camera (YOLO for symbol signs, OCR for text) and sends them to the speaker.</description>
+  <description>Reads signs from the pan-tilt camera (gimbal scan + OCR) and sends them to the speaker.</description>
   <maintainer email="todo@todo.com">doggy team</maintainer>
   <license>MIT</license>
 

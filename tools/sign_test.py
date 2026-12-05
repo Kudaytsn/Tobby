@@ -34,10 +34,17 @@ from sign_reader.vision import (YoloDetector, ocr_lines, sharpness,  # noqa: E40
 COCO_NAMES = {9: 'traffic light', 11: 'stop sign'}
 
 
+def step(msg):
+    print(f'[sign_test] {msg}', flush=True)
+
+
 def load(args):
-    yolo = YoloDetector(args.yolo, args.size) if args.yolo else None
-    ocr = None
+    yolo = ocr = None
+    if args.yolo:
+        step(f'loading YOLO {args.yolo} ...')
+        yolo = YoloDetector(args.yolo, args.size, args.threads)
     if args.ocr:
+        step('loading OCR ...')
         from rapidocr_onnxruntime import RapidOCR
         ocr = RapidOCR()
     return yolo, ocr
@@ -131,13 +138,21 @@ def read_frame(cap, retries=30):
 
 def run_camera(args, yolo, ocr):
     source = int(args.camera) if args.camera.isdigit() else args.camera  # index or video file
-    cap = cv2.VideoCapture(source)
+    step(f'opening camera {source} ... (fails/stuck = another program is using it: sudo fuser -v /dev/video0)')
+    # On Linux use V4L2 directly: the GStreamer backend may ignore MJPG/size settings
+    if isinstance(source, int) and sys.platform.startswith('linux'):
+        cap = cv2.VideoCapture(source, cv2.CAP_V4L2)
+    else:
+        cap = cv2.VideoCapture(source)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
     if args.width:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
     if not cap.isOpened():
-        sys.exit(f'cannot open camera {args.camera} (on the Pi: is usb_cam still running?)')
+        sys.exit(f'cannot open camera {args.camera}: another program has it? check: sudo fuser -v /dev/video0')
+    step('waiting for the first frame ...')
+    frame = read_frame(cap)
+    step(f'camera OK: {frame.shape[1]}x{frame.shape[0]}')
 
     if args.stream:
         run_stream(cap, args, yolo, ocr)
@@ -313,6 +328,7 @@ def main():
     p.add_argument('--size', type=int, default=640, help='YOLO input size (= export imgsz)')
     p.add_argument('--classes', type=int, nargs='+', default=[9, 11], help='class ids to keep')
     p.add_argument('--conf', type=float, default=0.5, help='YOLO confidence threshold')
+    p.add_argument('--threads', type=int, default=0, help='CPU cores for YOLO (0 = all; robot uses 2)')
     p.add_argument('--ocr', action='store_true', help='run text reading')
     p.add_argument('--ocr-conf', type=float, default=0.7)
     p.add_argument('--min-len', type=int, default=3)

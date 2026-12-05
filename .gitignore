@@ -17,3 +17,10 @@ models/
 out/
 captures/
 .DS_Store
+
+# offline install files for the Pi
+pi_wheels/
+pi_assets/
+pi_wheels_py310/
+*.uf2
+.claude/settings.local.json

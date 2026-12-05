@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'sign_reader = sign_reader.sign_reader_node:main',
+            'camera = sign_reader.camera_node:main',
         ],
     },
 )

@@ -1,0 +1,19 @@
+# speaker settings. Change values here, not in the code.
+# Run with:  ros2 run speaker speaker --ros-args --params-file <this file>
+
+speaker:
+  ros__parameters:
+    piper_bin: /home/ws/piper/piper
+    piper_model: /home/ws/voices/en_US-lessac-medium.onnx
+    sample_rate: 22050      # must match the voice's .onnx.json
+    # The ROS container has no aplay: speaker/pcm_play.py plays through the Pi's
+    # sound server (PipeWire/Pulse = system default output, later also Bluetooth
+    # headphones), or ALSA on the USB speaker if that fails. Test it with:
+    #   bash ~/doggy_ws/tools/ros.sh python3 -m speaker.pcm_play --check
+    # (outside the container, aplay also works: "aplay -q -r {rate} -f S16_LE -t raw -")
+    player_cmd: "python3 -m speaker.pcm_play --rate {rate}"
+    volume_gain: 1.0        # [MEASURED] 1.0 sounded best; louder = hardware volume
+                            # (amixer -c 3 sset <control> 100%). Higher gain distorts.
+    cache_dir: ~/.cache/doggy_tts   # made phrases are kept here, instant after restart
+    # preload_phrases: defaults are in speaker_node.py (DEFAULT_PHRASES); they must
+    # match what pace_control / guide_nav / sign_reader publish exactly.

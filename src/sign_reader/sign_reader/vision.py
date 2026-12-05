@@ -42,14 +42,23 @@ def traffic_light_color(crop):
 
 
 class YoloDetector:
-    """YOLOv8 / YOLO11 detection model exported to ONNX.
+    """NOT used by the robot any more (sign_reader is OCR only); kept for the
+    old bench tool tools/sign_test.py --yolo.
+
+    YOLOv8 / YOLO11 detection model exported to ONNX.
 
     Output shape is (1, 4 + num_classes, N): cx, cy, w, h, then class scores.
     """
 
-    def __init__(self, path: str, size: int):
+    def __init__(self, path: str, size: int, threads: int = 0):
+        """threads > 0 caps the CPU cores used (0 = all), leaving room for Nav2."""
         import onnxruntime as ort
-        self.session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+        opts = ort.SessionOptions()
+        if threads > 0:
+            opts.intra_op_num_threads = threads
+            opts.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(path, sess_options=opts,
+                                            providers=['CPUExecutionProvider'])
         self.input_name = self.session.get_inputs()[0].name
         self.size = size
 
@@ -83,6 +92,27 @@ class YoloDetector:
                    min(w, int(x + bw_i)), min(h, int(y + bh_i)))
             out.append((int(cls[i]), float(conf[i]), box))
         return out
+
+
+def text_boxes(ocr, frame, width=960, min_h=12):
+    """FAST check for text (RapidOCR detection only, nothing is read).
+    Returns [(x1, y1, x2, y2)] in `frame` pixels, tiny / non-line-shaped boxes dropped."""
+    h, w = frame.shape[:2]
+    s = min(1.0, width / w)
+    small = cv2.resize(frame, (int(w * s), int(h * s))) if s < 1.0 else frame
+    try:
+        result, _ = ocr(small, use_det=True, use_cls=False, use_rec=False)
+    except TypeError:                      # old rapidocr: full OCR instead
+        result, _ = ocr(small)
+    out = []
+    for item in result or []:
+        pts = np.asarray(item[0] if len(item) == 3 and isinstance(item[1], str) else item,
+                         dtype=np.float32)
+        x1, y1 = pts.min(axis=0)
+        x2, y2 = pts.max(axis=0)
+        if y2 - y1 >= min_h and x2 - x1 >= y2 - y1:     # a line of text is wider than tall
+            out.append((int(x1 / s), int(y1 / s), int(x2 / s), int(y2 / s)))
+    return out
 
 
 def ocr_lines(ocr, frame, min_conf=0.7, min_len=3):

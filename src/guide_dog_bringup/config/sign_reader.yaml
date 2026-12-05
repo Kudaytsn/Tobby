@@ -1,0 +1,35 @@
+# sign_reader settings. Change values here, not in the code.
+# Values marked [MEASURED] were tuned with only the camera running
+# (2026-12-05) and must be re-checked once Nav2 / lidar / speaker run too.
+# See docs/TESTING.md -> "Re-tuning later".
+#
+# Run with:  ros2 run sign_reader sign_reader --ros-args --params-file <this file>
+
+sign_reader:
+  ros__parameters:
+    image_topic: /image_raw
+
+    # ---- text signs (OCR only; no YOLO model any more) ----
+    ocr_confidence: 0.7
+    min_text_length: 3
+    min_sharpness: 60.0     # [MEASURED] standing still = ~330; re-check while driving
+    burst_frames: 3
+    auto_read_when_stopped: false
+
+    # ---- gimbal scan: Y button -> sweep left to right, stop at text, read it ----
+    enable_gimbal: true     # false = just read straight ahead
+    scan_from_deg: 80.0     # start (left)
+    scan_to_deg: -80.0      # end (right)
+    scan_step_deg: 20.0     # smaller than camera_hfov_deg so views overlap
+    scan_tilt_deg: 15.0     # look a bit up while scanning
+    settle_time: 0.5        # s after each gimbal move (blur / shake)
+    min_text_height: 12     # px in a 960-wide frame: smaller text spots are ignored
+    center_on_text: true    # turn to the text before reading
+    hold_after_read: 3.0    # s it keeps looking at the sign after reading
+    scan_continue: false    # true = keep sweeping for more signs after the first
+    pan_sign: -1.0          # [MEASURED] ESP32 X+ turns the camera RIGHT; we use left = +
+    tilt_sign: 1.0          # [MEASURED] ESP32 Y+ tilts the camera UP
+    pan_limit_deg: 90.0     # [MEASURED] +-90 reached fine (not tested beyond; not needed)
+    tilt_min_deg: -30.0     # [MEASURED] reached fine
+    tilt_max_deg: 60.0      # [MEASURED] reached fine
+    camera_hfov_deg: 65.0   # TODO: measure for the Waveshare pan-tilt camera

@@ -22,7 +22,7 @@ from guide_dog_interfaces.msg import HandleState
 from rclpy.node import Node
 
 GRIP_STATES = [(-1.0, 'no sensor'), (10.0, 'holding'), (0.0, 'let go')]
-KEYS = {'+': 'faster', '=': 'faster', '-': 'slower', ' ': 'stop', 'r': 'read_signs'}
+KEYS = {'+': 'faster', '=': 'faster', '-': 'slower', ' ': 'stop', 'r': 'read_signs', 'y': 'read_signs'}
 
 
 class HandleKeyboard(Node):

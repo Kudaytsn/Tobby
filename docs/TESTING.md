@@ -81,7 +81,19 @@ Waveshare's own web app) has it: `sudo fuser -v /dev/video0 /dev/ttyAMA0`.
 
 ## Step 2 — Bullet 1: gimbal direction, limits, conflicts
 
-Start Waveshare's driver (it turns `/ugv/joint_states` into gimbal commands):
+**Without ROS (do this first):** `tools/gimbal_test.py` sends the same serial
+command as Waveshare's driver straight to the ESP32. Keys: `a/d` pan, `w/s`
+tilt, `[`/`]` step size, `c` center, `q` quit. Keep the live stream open in
+another tab to see the view.
+```bash
+~/doggy_venv/bin/pip install --no-index --find-links ~/pi_wheels pyserial   # once
+~/doggy_venv/bin/python ~/doggy_ws/tools/gimbal_test.py
+```
+In ROS, `sign_reader`'s pan angle becomes X and tilt becomes Y. So:
+`d` (X+) turns the camera **left** → `pan_sign: 1.0`, right → `-1.0`;
+`w` (Y+) tilts **up** → `tilt_sign: 1.0`, down → `-1.0`.
+
+**With ROS (later):** start Waveshare's driver (it turns `/ugv/joint_states` into gimbal commands):
 ```bash
 ros2 run ugv_bringup ugv_driver
 ```
@@ -221,6 +233,56 @@ ros2 topic echo /speed_limit          # another window
 
 ---
 
+## Step 6 — Pace matching: robot follows the user's walking speed (rear lidar)
+
+`pace_control` finds the user's legs in a zone **behind** the robot (0.3–1.4 m
+back, ±0.5 m to the side), learns their normal distance when it first sees
+them, and then: user falls behind → slower, then wait; user catches up →
+faster again; user gone → stop. Code: `src/pace_control/pace_control/follow.py`.
+
+**Without ROS** (lidar only, robot doesn't move, any power is fine):
+```bash
+~/doggy_venv/bin/python ~/doggy_ws/tools/lidar_test.py --follow
+```
+Map: http://192.168.50.5:8001 — blue box = user zone, yellow circles = legs,
+magenta circle = locked user, thin line = learned distance. Terminal prints
+`follow: user 0.72 m (natural 0.70, lag +0.02) -> 0.50 m/s in step`.
+
+- [ ] Stand behind the robot (where the handle would be) → `*** user FOUND ***`
+- [ ] Step back slowly → lag grows, speed drops, at ~+0.35 m: `waiting for user` (0 m/s)
+- [ ] Step closer again → speed back up (`user pushing` above 0.5)
+- [ ] Someone walks past at the side → stays locked on you
+- [ ] Walk away out of the box → `*** user LOST ***` within ~0.6 s
+- [ ] Pole/handle or robot parts show yellow circles while nobody is there? → raise `zone_min`
+
+**With ROS:** `ros.sh dog`, then `bash ~/doggy_ws/tools/ros.sh ros2 topic echo /pace/status`.
+The speech says "I have you. Ready." / "I lost you. Please hold the handle."
+(⚠ in ROS the lidar angle may differ, see the lidar row in "Re-tuning later":
+if the user is only found when standing in front, `lidar_yaw_offset_deg` is wrong.)
+
+---
+
+## Step 7 — Obstacle zone: only things IN THE PATH count
+
+pace_control now ignores the robot itself (grey box) and everything beside or
+behind it. It only reacts to points in the **cyan corridor** straight ahead
+(robot width + margin, 2 m long). Distances are from the robot's **front edge**:
+stop at 0.4 m, slow from 1.2 m. "Stop. Obstacle ahead." goes to `/speech/low`, so it
+is **dropped while a sign is being read** (set `urgent_warnings: true` to make it interrupt).
+
+1. `ros.sh dog`, second tab: `bash ~/doggy_ws/tools/ros.sh python3 /home/ws/doggy_ws/tools/scan_check.py`
+   box ~0.5 m straight in front → note `lidar_yaw_offset_deg`; box to the LEFT → angle goes UP ~90.
+   Put the value in `pace_control.yaml`, rsync, restart.
+2. Measure from the lidar centre: to front bumper, to rear edge, half the width →
+   `robot: front / back / half_width` in `pace_control.yaml`.
+3. `bash ~/doggy_ws/tools/ros.sh python3 /home/ws/doggy_ws/tools/ros_webview.py`, open `:8001`:
+- [ ] Hand in front → appears at the top, inside the cyan box, red circle on it
+- [ ] Hand beside / behind the robot → no red circle, status stays GO
+- [ ] Nothing near → no red circle (mount posts / cables are inside the grey box)
+- [ ] Press Y while something is in front → the sign is read, the obstacle sentence does not cut in
+
+---
+
 ## Results (fill in, bring back)
 
 | Item | Result |
@@ -238,3 +300,29 @@ ros2 topic echo /speed_limit          # another window
 | YOLO 320 median ms — idle / stack running | |
 | OCR median ms — 640x480 / 1280x720 | |
 | Step 5 checkboxes that failed | |
+
+---
+
+## Re-tuning later
+
+All sign_reader numbers live in `src/guide_dog_bringup/config/sign_reader.yaml`.
+Values marked `[MEASURED]` were tuned on 2026-12-05 with **only the camera
+running**. Re-check them at each of these points:
+
+| When | What to re-check | How |
+|---|---|---|
+| Nav2 + lidar running | YOLO ms (was 253 ms on 2 cores) | live stream top bar, or `--bench 20` while the stack runs. > 350 ms → `rate: 1.0` or `yolo_threads: 3` |
+| Robot driving | `min_sharpness` (standing still ≈ 330) | live stream while driving slowly: note `sharp` values; set threshold just below typical driving value |
+| Speaker (Piper) running | YOLO ms again | Piper uses CPU while talking |
+| Gimbal enabled | `pan_sign`, `tilt_sign`, limits, `camera_hfov_deg` | Step 2 |
+| ROS running | Lidar front in ROS → `pace_control` `lidar_yaw_offset_deg` | Raw LD19 front is **88°, clockwise, not mirrored** (measured). The ROS driver may convert angles: run `tools/scan_check.py` (Step 7) |
+| Outdoors, real signs | `yolo_confidence`, detection distance | real stop signs are ~75 cm wide, much bigger than a phone screen |
+
+| Measured so far | Value |
+|---|---|
+| Camera only, 1280x720 | 30 fps |
+| YOLO 320 (all cores) | ~10 fps, only sees signs up close |
+| YOLO 640, 2 cores | 253 ms/frame, sees signs much farther |
+| Sharpness, standing still | ~330 |
+| LD19 raw front angle | 88° (right side = 178° → clockwise, not mirrored) |
+| LD19 self-hits | readings at 0.02 m (robot itself) → ignore < 0.10 m (`min_range`) |

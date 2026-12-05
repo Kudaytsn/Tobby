@@ -1,0 +1,55 @@
+pace_control:
+  ros__parameters:
+    pace_levels: [0.3, 0.5, 0.7]   # m/s: slow, normal, fast
+    start_level: 1
+    # Raw LD19 front = 88 deg clockwise (tools/lidar_test.py, 2026-12-05 [MEASURED]).
+    # The ROS ldlidar driver publishes counter-clockwise (laser_scan_dir), so the
+    # front is at ROS -88 deg -> rotate by +88. (Was 0 = front pointed sideways.)
+    lidar_yaw_offset_deg: 88.0
+    min_range: 0.10        # m, closer = parts of the robot itself [MEASURED]
+    stop_distance: 0.4     # m from the robot's FRONT EDGE
+    slow_distance: 1.2
+    urgent_warnings: false # false: obstacle sentences never interrupt sign reading
+    # Only obstacles IN THE PATH count (see pace_control/obstacles.py):
+    robot:                 # TODO measure: lidar centre -> edges of the robot
+      front: 0.12          # m to the front bumper
+      back: 0.15           # m to the rear edge
+      half_width: 0.12     # m, half the robot's width
+      margin: 0.04
+    corridor:
+      half_width: 0.25     # m left/right of the centre line that counts as "in the path"
+      length: 2.0          # m ahead of the front edge
+    # Brake: joystick (/cmd_vel_joy) -> /cmd_vel. HARD STOP at stop_distance,
+    # stays stopped until the path is clear past stop + release for clear_time.
+    brake_drive: true
+    brake_slow_down: false # true = slow down from slow_distance (jittery with lidar noise)
+    brake_release: 0.15    # m
+    brake_clear_time: 0.5  # s
+    turn_gain: 1.5         # x joystick turning speed (was too slow)
+    # Dodge: holding forward toward an obstacle -> steer around it by itself
+    # OFF: navigation (dodging, paths) is done separately. Only detect + hard stop.
+    dodge: false
+    dodge_distance: 1.0    # m from the front edge: start steering
+    dodge_clear: 1.2       # m that must be free in the new direction
+    dodge_max_deg: 90      # widest turn it tries (15 deg steps)
+    dodge_gain: 3.0        # turn rate rad/s per rad still to turn
+    dodge_min_turn: 0.8    # rad/s: never gentler than this
+    dodge_turn_max: 2.0    # rad/s
+    dodge_speed: 0.5       # x forward speed while dodging (less = sharper curve)
+    dodge_speak: true      # "Obstacle ahead. Going left/right." (low priority)
+    return_heading: false  # after passing, turn back to the old direction
+    return_done_deg: 5.0
+    odom_topic: /odom      # heading; without odom it's estimated from the commands
+    min_grip_force: 2.0
+    handle_timeout: 0.5
+
+    # --- user following (rear lidar, see pace_control/follow.py) ---
+    follow_user: true
+    follow:                      # ROS parameter names follow.zone_min etc.
+      zone_min: 0.30             # m behind the lidar (closer = robot / handle pole)
+      zone_max: 1.40
+      zone_half_width: 0.50
+      lag_gain: 1.5              # m/s slower per m the user falls behind
+      push_gain: 1.0             # m/s faster per m the user comes closer
+      stop_lag: 0.35             # m behind the learned distance -> wait for the user
+      accel: 0.4                 # m/s^2 speed-up ramp

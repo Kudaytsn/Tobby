@@ -1,0 +1,197 @@
+
+===== system =====
+user: ws   host: raspberrypi   ip: 192.168.50.5 172.17.0.1 
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+aarch64
+cpus: 4
+               total        used        free      shared  buff/cache   available
+Mem:           7.9Gi       591Mi       6.9Gi        20Mi       546Mi       7.3Gi
+temp=30.1'C
+Python 3.11.2
+
+===== ROS installs =====
+no /opt/ros on host
+ROS_DISTRO=none
+
+===== workspaces in home =====
+Bookshelf
+Desktop
+Documents
+Downloads
+Music
+Pictures
+Public
+Templates
+Videos
+doggy_venv
+doggy_ws
+get-docker.sh
+jupyter_log.log
+minicom.log
+models
+pi_info.txt
+pi_wheels
+piper
+piper_linux_aarch64.tar.gz
+tools
+ugv.log
+ugv_rpi
+ugv_ws
+voices
+/home/ws/ugv_ws/install/setup.bash
+
+===== docker =====
+--- all containers:
+ugv_rpi_ros_humble  dudulrx0601/ugv_rpi_ros_humble:ugv_rpi_ros_humble  Exited (255) 3 hours ago  
+--- images:
+REPOSITORY                       TAG                  IMAGE ID       CREATED       SIZE
+dudulrx0601/ugv_rpi_ros_humble   ugv_rpi_ros_humble   b377bdd76b6b   2 years ago   6.87GB
+--- ugv_rpi_ros_humble: restart / network / privileged / devices / mounts
+no | host | priv=true | | /dev->/dev /home/ws->/home/ws /home/ws/.config/pulse/cookie->/root/.config/pulse/cookie /run/user/1000/pulse/native->/run/user/1000/pulse/native /tmp/.X11-unix->/tmp/.X11-unix 
+
+===== autostart (crontab, rc.local) =====
+@reboot /bin/bash ~/ugv_rpi/start_jupyter.sh >> ~/jupyter_log.log 2>&1
+
+_IP=$(hostname -I) || true
+if [ "$_IP" ]; then
+  printf "My IP address is %s\n" "$_IP"
+fi
+
+exit 0
+/home/ws/get-docker.sh
+
+===== listening ports =====
+0.0.0.0:8888 users:(("jupyter-lab",pid=843,fd=6))
+192.168.50.5:53 
+127.0.0.1:631 
+0.0.0.0:53 
+0.0.0.0:22 
+[::]:53 
+[::]:22 
+*:5900 
+[::1]:631 
+
+===== ROS packages we care about =====
+not found: "/opt/ros/humble/local_setup.bash"
+ros2 command not available on host
+
+===== running ROS / robot programs =====
+    841 ws       /bin/sh -c /bin/bash ~/ugv_rpi/start_jupyter.sh >> ~/jupyter_log.log 2>&1
+    842 ws       /bin/bash /home/ws/ugv_rpi/start_jupyter.sh
+    843 ws       /home/ws/ugv_rpi/ugv-env/bin/python /home/ws/ugv_rpi/ugv-env/bin/jupyter-lab --ip=0.0.0.0 --port=8888 --no-browser
+  docker.service            loaded active running Docker Application Container Engine
+  triggerhappy.service      loaded active running triggerhappy global hotkey daemon
+
+===== devices =====
+crw-rw----  1 root dialout 166,  0 Dec  5 08:17 /dev/ttyACM0
+crw-rw----  1 root dialout 204, 64 Dec  5 08:17 /dev/ttyAMA0
+crw-rw----  1 root dialout 204, 74 Dec  5 08:17 /dev/ttyAMA10
+crw-rw----+ 1 root video    81, 19 Dec  5 08:17 /dev/video0
+crw-rw----+ 1 root video    81, 20 Dec  5 08:17 /dev/video1
+crw-rw----+ 1 root video    81, 18 Dec  5 08:17 /dev/video19
+crw-rw----+ 1 root video    81,  0 Dec  5 08:17 /dev/video20
+crw-rw----+ 1 root video    81,  1 Dec  5 08:17 /dev/video21
+crw-rw----+ 1 root video    81,  2 Dec  5 08:17 /dev/video22
+crw-rw----+ 1 root video    81,  3 Dec  5 08:17 /dev/video23
+crw-rw----+ 1 root video    81,  4 Dec  5 08:17 /dev/video24
+crw-rw----+ 1 root video    81,  5 Dec  5 08:17 /dev/video25
+crw-rw----+ 1 root video    81,  6 Dec  5 08:17 /dev/video26
+crw-rw----+ 1 root video    81,  7 Dec  5 08:17 /dev/video27
+crw-rw----+ 1 root video    81,  8 Dec  5 08:17 /dev/video28
+crw-rw----+ 1 root video    81,  9 Dec  5 08:17 /dev/video29
+crw-rw----+ 1 root video    81, 10 Dec  5 08:17 /dev/video30
+crw-rw----+ 1 root video    81, 11 Dec  5 08:17 /dev/video31
+crw-rw----+ 1 root video    81, 12 Dec  5 08:17 /dev/video32
+crw-rw----+ 1 root video    81, 13 Dec  5 08:17 /dev/video33
+crw-rw----+ 1 root video    81, 14 Dec  5 08:17 /dev/video34
+crw-rw----+ 1 root video    81, 15 Dec  5 08:17 /dev/video35
+crw-rw----+ 1 root video    81, 16 Dec  5 08:17 /dev/video36
+crw-rw----+ 1 root video    81, 17 Dec  5 08:17 /dev/video37
+--- who holds camera / serial:
+                     USER        PID ACCESS COMMAND
+/dev/video0:         lightdm    1210 F.... pipewire
+                     lightdm    1211 F.... wireplumber
+                     ws         2261 F.... pipewire
+                     ws         2262 F.... wireplumber
+
+===== cameras =====
+pispbe (platform:1000880000.pisp_be):
+	/dev/video20
+	/dev/video21
+	/dev/video22
+	/dev/video23
+	/dev/video24
+	/dev/video25
+	/dev/video26
+	/dev/video27
+	/dev/video28
+	/dev/video29
+	/dev/video30
+	/dev/video31
+	/dev/video32
+	/dev/video33
+	/dev/video34
+	/dev/video35
+	/dev/video36
+	/dev/video37
+	/dev/media0
+	/dev/media1
+
+rpivid (platform:rpivid):
+	/dev/video19
+	/dev/media2
+
+USB Camera: USB Camera (usb-xhci-hcd.0-1):
+	/dev/video0
+	/dev/video1
+	/dev/media3
+
+--- /dev/video0 MJPG sizes:
+		Size: Discrete 1920x1080
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 160x120
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 320x240
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 352x288
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 640x480
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 800x600
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 1024x768
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 1280x720
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 1280x960
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 2592x1944
+			Interval: Discrete 0.033s (30.000 fps)
+		Size: Discrete 2048x1536
+			Interval: Discrete 0.033s (30.000 fps)
+
+===== python libraries =====
+numpy                  OK  1.24.2
+cv2                    OK  4.6.0
+cv_bridge              MISSING  (ModuleNotFoundError: No module named 'cv_bridge')
+onnxruntime            MISSING  (ModuleNotFoundError: No module named 'onnxruntime')
+rapidocr_onnxruntime   MISSING  (ModuleNotFoundError: No module named 'rapidocr_onnxruntime')
+gpiozero               OK  
+yaml                   MISSING  (ModuleNotFoundError: No module named 'yaml')
+pip 23.0.1 from /usr/lib/python3/dist-packages/pip (python 3.11)
+
+===== audio / bluetooth (for the speaker node later) =====
+**** List of PLAYBACK Hardware Devices ****
+card 0: vc4hdmi0 [vc4-hdmi-0], device 0: MAI PCM i2s-hifi-0 [MAI PCM i2s-hifi-0]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 1: vc4hdmi1 [vc4-hdmi-1], device 0: MAI PCM i2s-hifi-0 [MAI PCM i2s-hifi-0]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 3: Device [USB PnP Audio Device], device 0: USB Audio [USB Audio]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+piper not installed
+
+===== done =====
+Saved to /home/ws/pi_info.txt

@@ -27,7 +27,25 @@ ls ~
 find ~ -maxdepth 3 -name setup.bash -path '*install*' 2>/dev/null
 
 section "docker"
-if have docker; then docker ps --format '{{.Names}}  {{.Image}}  {{.Status}}' 2>&1; else echo "docker not installed"; fi
+if have docker; then
+  D="docker"; docker ps >/dev/null 2>&1 || D="sudo -n docker"
+  echo "--- all containers:"; $D ps -a --format '{{.Names}}  {{.Image}}  {{.Status}}  {{.Ports}}' 2>&1
+  echo "--- images:"; $D images 2>&1 | head -10
+  for c in $($D ps -a --format '{{.Names}}' 2>/dev/null); do
+    echo "--- $c: restart / network / privileged / devices / mounts"
+    $D inspect -f '{{.HostConfig.RestartPolicy.Name}} | {{.HostConfig.NetworkMode}} | priv={{.HostConfig.Privileged}} | {{range .HostConfig.Devices}}{{.PathOnHost}} {{end}}| {{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$c" 2>&1
+  done
+else
+  echo "docker not installed"
+fi
+
+section "autostart (crontab, rc.local)"
+crontab -l 2>&1 | grep -v '^#'
+[ -f /etc/rc.local ] && grep -v '^#' /etc/rc.local
+ls ~/*.sh 2>/dev/null
+
+section "listening ports"
+have ss && ss -ltnp 2>/dev/null | awk 'NR>1{print $4, $6}' | cut -c1-120
 
 section "ROS packages we care about"
 for ws in ~/*/install/setup.bash; do [ -f "$ws" ] && source "$ws"; done
