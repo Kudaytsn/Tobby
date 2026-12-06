@@ -24,3 +24,6 @@ pi_assets/
 pi_wheels_py310/
 *.uf2
 .claude/settings.local.json
+
+# simulator pictures (tools/avoid_sim.py makes them on every run)
+routes/*/avoid_*.png
