@@ -27,8 +27,8 @@ pace_control:
     brake_clear_time: 0.5  # s
     # While the ROUTE drives (/cmd_vel_nav): route_node goes round obstacles itself,
     # this is only an emergency stop, logged as "EMERGENCY STOP ..." in demo.log.
-    # 0.0 = OFF (no emergency stop at all while the route drives). Was 0.25.
-    nav_stop_distance: 0.0   # m from the front edge
+    # It SAYS "Stop. Obstacle ahead." when it brakes (again every 8 s while blocked). 0.0 = OFF.
+    nav_stop_distance: 0.25  # m from the front edge
     nav_half_width: 0.18     # m, strip straight ahead
     turn_gain: 1.5         # x joystick turning speed (was too slow)
     # Dodge: holding forward toward an obstacle -> steer around it by itself

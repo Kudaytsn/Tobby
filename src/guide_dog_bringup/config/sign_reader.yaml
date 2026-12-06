@@ -13,23 +13,24 @@ sign_reader:
     ocr_confidence: 0.7
     min_text_length: 3
     min_sharpness: 60.0     # [MEASURED] standing still = ~330; re-check while driving
-    burst_frames: 3
+    burst_frames: 2         # pictures read per sign (fewer = faster)
     auto_read_when_stopped: false
 
-    # ---- gimbal scan: Y button -> sweep left to right, stop at text, read it ----
-    enable_gimbal: false    # OFF: gimbal doesn't move via ROS (unsolved, dropped). Reads straight ahead.
-    # quick sweep: left -> right at scan_tilt, then up and down straight ahead
-    scan_from_deg: 90.0     # start (left) = gimbal limit
-    scan_to_deg: -90.0      # end (right)
-    scan_step_deg: 45.0     # big steps = quick (camera sees ~65 deg wide, still overlaps)
-    scan_tilt_deg: 15.0     # tilt of the left-right sweep
-    scan_up_down_deg: [60.0, -30.0]  # then up, then down, straight ahead (= tilt limits)
+    # ---- room scan: press Y -> look all round, stop at text, read "Sign says: ..." ----
+    # Press Y again while it scans = stop. 6 positions: left, middle, right, 2 heights each,
+    # one pass (never back). Ends facing ahead: "Done looking." / "I could not find ...".
+    enable_gimbal: true     # was off: Waveshare's joint_state_publisher kept the gimbal centred.
+                            # Fixed in guide_dog.launch.py (its topic is renamed).
+    scan_pan_deg: [60.0, 0.0, -60.0]  # left, middle, right. Camera sees ~65 deg wide: covers ~90 L..90 R
+    scan_rows_deg: [0.0, 35.0]  # heights: 0 = own height (boxes) .. ~20 up; 35 = posters,
+                            # T-shirts, high signs (~15..55 up). Camera sees ~40 deg up-down
+    settle_per_deg: 0.004   # s extra wait per degree moved (bigger move = more shake)
     camera_vfov_deg: 40.0   # TODO measure; used to centre the text up/down
     settle_time: 0.3        # s after each gimbal move (raise if frames are blurry)
     min_text_height: 12     # px in a 960-wide frame: smaller text spots are ignored
     center_on_text: true    # turn to the text before reading
-    hold_after_read: 3.0    # s it keeps looking at the sign after reading
-    scan_continue: false    # true = keep sweeping for more signs after the first
+    hold_after_read: 1.0    # s it keeps looking at the sign after reading
+    scan_continue: true     # after a sign: keep scanning the room for more (each said once)
     pan_sign: -1.0          # [MEASURED] ESP32 X+ turns the camera RIGHT; we use left = +
     tilt_sign: 1.0          # [MEASURED] ESP32 Y+ tilts the camera UP
     pan_limit_deg: 90.0     # [MEASURED] +-90 reached fine (not tested beyond; not needed)

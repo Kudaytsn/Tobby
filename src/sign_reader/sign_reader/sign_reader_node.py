@@ -1,14 +1,15 @@
-"""sign_reader: Waveshare pan-tilt camera -> text signs read out to the user (OCR only).
+"""sign_reader: Waveshare pan-tilt camera -> text read out to the user (OCR only).
 
 Press the gamepad Y button (or the handle's "read signs" button, or publish
 /sign_reader/read):
-  1. SCAN: the gimbal sweeps from left to right in steps. At each step a fast
-     text DETECTOR (RapidOCR detection only, no reading) checks the frame.
-  2. STOP: as soon as text is found, the gimbal stops and turns to centre it.
+  1. SCAN: one pass left -> middle -> right (scan_pan_deg), at each direction every
+     height (scan_rows_deg). At each spot a fast text DETECTOR checks the frame.
+  2. STOP: text found -> the gimbal turns to centre it.
   3. READ: a few sharp frames are OCR'd, text seen in most of them is kept and
-     read out with its direction ("On your left: EXIT."). The camera keeps
-     looking at the sign for `hold_after_read` s, then goes back to the front.
-     False alarm (nothing readable) -> the sweep goes on.
+     said: "Sign says: EXIT." It looks at it hold_after_read s, then scans on for
+     more (scan_continue), each text said once. False alarm -> scans on.
+  At the end it looks ahead again and says "Done looking." (or "I could not find
+  any readable signs."). Y again while scanning = stop.
   Without the gimbal (enable_gimbal: false) it just reads straight ahead.
   Optional: also do this automatically whenever the robot has stopped.
 
@@ -60,6 +61,9 @@ class SignReader(Node):
             'min_sharpness': 60.0,           # Laplacian variance; tune on real frames
             'burst_frames': 3,               # sharp frames OCR'd per camera position
             'joy_read_button': 3,            # gamepad button that reads signs (Xbox-style Y = 3; -1 = off)
+                                             # PRESS: scans the whole room (3 rows x left..right),
+                                             # stops at text, turns to it, reads "Sign says: ...".
+                                             # Press again while scanning: stop, look ahead.
             'auto_read_when_stopped': False,
             'stopped_time': 2.0,             # s without motion before an auto read
             'text_cooldown': 60.0,           # auto reads: don't repeat the same text
@@ -74,11 +78,6 @@ class SignReader(Node):
             'tilt_min_deg': -30.0,
             'tilt_max_deg': 60.0,
             'walk_tilt_deg': 10.0,           # look slightly up while walking
-            'scan_from_deg': 80.0,           # sweep starts here (left) ...
-            'scan_to_deg': -80.0,            # ... and ends here (right)
-            'scan_step_deg': 20.0,           # < camera_hfov_deg so views overlap
-            'scan_tilt_deg': 15.0,           # tilt of the left-right sweep
-            'scan_up_down_deg': [45.0, -15.0],  # then these tilts straight ahead (up, down)
             'camera_vfov_deg': 40.0,         # vertical field of view, to centre on text
             'settle_time': 0.5,              # s to wait after moving the gimbal
             'detect_width': 960,             # px: frame shrunk to this for the fast text check
@@ -86,6 +85,10 @@ class SignReader(Node):
             'center_on_text': True,          # turn to the text before reading it
             'hold_after_read': 3.0,          # s to keep looking at the sign after reading
             'scan_continue': False,          # True: after a sign, keep sweeping for more
+            # room scan (Y): every pan angle at each tilt row, snake order (little gimbal travel)
+            'scan_pan_deg': [60.0, 0.0, -60.0],    # left, middle, right (one pass, never back)
+            'scan_rows_deg': [0.0, 35.0],          # own height .. posters, people, high signs
+            'settle_per_deg': 0.004,         # s extra settle per degree moved (big moves shake more)
         }
         for name, default in params.items():
             self.declare_parameter(name, default)
@@ -105,10 +108,6 @@ class SignReader(Node):
         self.pan_limit = g('pan_limit_deg')
         self.tilt_range = (g('tilt_min_deg'), g('tilt_max_deg'))
         self.walk_tilt = g('walk_tilt_deg')
-        self.scan_from, self.scan_to = g('scan_from_deg'), g('scan_to_deg')
-        self.scan_step = abs(g('scan_step_deg'))
-        self.scan_tilt = g('scan_tilt_deg')
-        self.scan_up_down = list(g('scan_up_down_deg'))
         self.vfov = g('camera_vfov_deg')
         self.settle_time = g('settle_time')
         self.detect_width = g('detect_width')
@@ -116,6 +115,9 @@ class SignReader(Node):
         self.center_on_text = g('center_on_text')
         self.hold_after_read = g('hold_after_read')
         self.scan_continue = g('scan_continue')
+        self.scan_pan = list(g('scan_pan_deg'))
+        self.scan_rows = list(g('scan_rows_deg'))
+        self.settle_per_deg = g('settle_per_deg')
 
         self.bridge = CvBridge()
         self.ocr = self._load_ocr()
@@ -178,7 +180,12 @@ class SignReader(Node):
         b = self.joy_button
         pressed = 0 <= b < len(msg.buttons) and msg.buttons[b] == 1
         if pressed and not self.prev_joy:
-            self.start_read()
+            if self.job is not None:                   # scanning: Y again = stop
+                self.job = None
+                self.point(0.0, self.walk_tilt)
+                self.get_logger().info('Y: scan stopped')
+            else:
+                self.start_read()
         self.prev_joy = pressed
 
     # ------------------------------------------------------------ output
@@ -192,14 +199,6 @@ class SignReader(Node):
         if last is None or now - last >= cooldown:
             self.last_said[key] = now
             self.say(text)
-
-    @staticmethod
-    def where(bearing_deg):
-        if bearing_deg > 20:
-            return 'on your left'
-        if bearing_deg < -20:
-            return 'on your right'
-        return 'ahead'
 
     def bearing(self, box, width):
         cx = (box[0] + box[2]) / 2
@@ -277,25 +276,34 @@ class SignReader(Node):
         self.got_lines = vote_lines(frames_lines)
 
     def scan_points(self):
-        """Quick sweep: LEFT -> RIGHT at scan_tilt, then UP and DOWN straight ahead."""
-        step = self.scan_step if self.scan_to >= self.scan_from else -self.scan_step
-        n = int(abs(self.scan_to - self.scan_from) // self.scan_step)
-        points = [(self.scan_from + i * step, self.scan_tilt) for i in range(n + 1)]
-        return points + [(0.0, t) for t in self.scan_up_down]
+        """One pass LEFT -> MIDDLE -> RIGHT, never back. At each direction all heights
+        (left: low -> high, middle: high -> low, right: low -> high: little travel)."""
+        points = []
+        for i, pan in enumerate(self.scan_pan):
+            tilts = self.scan_rows if i % 2 == 0 else self.scan_rows[::-1]
+            points += [(pan, tilt) for tilt in tilts]
+        return points
+
+    def move_and_settle(self, pan, tilt):
+        """Generator: turn the camera, wait longer after a bigger move."""
+        moved = max(abs(pan - self.pan), abs(tilt - self.tilt))
+        self.point(pan, tilt)
+        yield from self.wait(self.settle_time + self.settle_per_deg * moved)
 
     def elevation(self, box, height):
         cy = (box[1] + box[3]) / 2
         return self.tilt + (0.5 - cy / height) * self.vfov
 
     def read_job(self, auto):
-        """Generator: each tick() runs it one step, so nothing blocks for long."""
+        """Generator: each tick() runs it one step, so nothing blocks for long.
+        Scans the whole room; text spotted -> turn to it, read it, say "Sign says: ...",
+        look at it hold_after_read s, then carry on scanning for more. Then face ahead."""
         announced = []
         points = self.scan_points() if self.gimbal_on else [None]
         for point in points:
             if point is not None:                     # SCAN: fast text check here
                 pan, tilt = point
-                self.point(pan, tilt)
-                yield from self.wait(self.settle_time)
+                yield from self.move_and_settle(pan, tilt)
                 yield from self.new_frame()
                 frame = self.got_frame
                 if frame is None:
@@ -307,18 +315,17 @@ class SignReader(Node):
                 if self.center_on_text:                # STOP: turn to the biggest text
                     big = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
                     h, w = frame.shape[:2]
-                    self.point(self.bearing(big, w), self.elevation(big, h))
-                    yield from self.wait(self.settle_time)
+                    yield from self.move_and_settle(self.bearing(big, w), self.elevation(big, h))
 
             yield from self.read_here()               # READ
             lines = [t for t in self.got_lines
-                     if not any(similar(t, a) for a in announced)]  # overlap between views
+                     if not any(similar(t, a) for a in announced)]  # seen from 2 positions
             if not lines:
-                continue                              # false alarm: keep sweeping
+                continue                              # false alarm / already said: keep scanning
             announced += lines
             text = '. '.join(lines)
-            where = self.where(self.pan) if self.gimbal_on else None
-            sentence = f'{where.capitalize()}: {text}.' if where else f'Sign says: {text}.'
+            sentence = f'Sign says: {text}.'
+            self.get_logger().info(f'read at pan {self.pan:+.0f} tilt {self.tilt:+.0f}: {text}')
             if auto:
                 self.say_once(('text', text.lower()), sentence, self.text_cooldown)
             else:
@@ -328,8 +335,8 @@ class SignReader(Node):
             if not self.scan_continue:
                 break
 
-        if not announced and not auto:
-            self.say('I could not find any readable signs.')
+        if not auto:                                  # always say it is finished
+            self.say('Done looking.' if announced else 'I could not find any readable signs.')
 
     def ocr_lines(self, frame):
         return ocr_lines(self.ocr, frame, self.ocr_conf, self.min_len)

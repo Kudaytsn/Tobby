@@ -6,6 +6,8 @@
 #   bash ~/doggy_ws/tools/ros.sh loud        speaker to 100% (also done by setup and dog)
 #   bash ~/doggy_ws/tools/ros.sh reset       stop EVERYTHING in the container (after a lost connection)
 #   bash ~/doggy_ws/tools/ros.sh setup       one-time: install our libraries + build doggy_ws (again after code changes)
+#   bash ~/doggy_ws/tools/ros.sh update      after copying new code: setup, then restart the demo in the
+#                                            background (no reboot). Build fails -> demo NOT restarted.
 #   bash ~/doggy_ws/tools/ros.sh dog [args]  robot + all our nodes (guide_dog.launch.py), e.g.  ros.sh dog robot:=false
 #
 # Learned course (docs/ROUTE.md). NAME is optional (default: demo), launch switches may follow:
@@ -17,6 +19,7 @@
 #   bash ~/doggy_ws/tools/ros.sh go | stop      2nd tab: start / pause the route without the gamepad
 #   bash ~/doggy_ws/tools/ros.sh home           2nd tab: robot was put back on START (= gamepad B)
 #   bash ~/doggy_ws/tools/ros.sh demo [NAME]    follow without a terminal (used by autostart, log: ~/doggy_ws/demo.log)
+#                                               camera + sign reader ON (hold Y). Off: ros.sh demo demo camera:=false sign_reader:=false
 #   bash ~/doggy_ws/tools/ros.sh autostart on|off   start the demo by itself after every boot
 #                                               (then: power on, wait for "Route ready.", gamepad A)
 #   bash ~/doggy_ws/tools/ros.sh odom           2nd tab: odometry check for calibration
@@ -118,6 +121,17 @@ ros2 launch ugv_tools teleop_twist_joy.launch.py" ;;
     loud; health
     exec docker exec -it "$C" bash -c "$SETUP
 bash /home/ws/doggy_ws/tools/container_setup.sh" ;;
+  update)
+    loud; health
+    if ! docker exec -it "$C" bash -c "$SETUP
+bash /home/ws/doggy_ws/tools/container_setup.sh"; then
+      echo "[ros.sh] BUILD FAILED: the demo was NOT restarted. Send Claude the output above."
+      exit 1
+    fi
+    echo "[ros.sh] build OK: restarting the demo in the background ..."
+    nohup bash "$0" demo >> /home/ws/doggy_ws/demo.log 2>&1 &
+    echo "[ros.sh] wait ~1 min for 'Route ready.'   live log: tail -f ~/doggy_ws/demo.log"
+    exit ;;
   dog)
     shift
     fresh; loud; health
@@ -138,7 +152,7 @@ ros2 launch guide_dog_bringup route.launch.py mode:=$MODE route:=$NAME $*" ;;
     fresh; loud; health
     echo "[ros.sh] $(date) demo: follow route $NAME"
     exec docker exec "$C" bash -c "$SETUP
-ros2 launch guide_dog_bringup route.launch.py mode:=follow route:=$NAME camera:=false sign_reader:=false $*" ;;
+ros2 launch guide_dog_bringup route.launch.py mode:=follow route:=$NAME $*" ;;
   autostart)
     LINE='@reboot sleep 30 && XDG_RUNTIME_DIR=/run/user/1000 bash /home/ws/doggy_ws/tools/ros.sh demo >> /home/ws/doggy_ws/demo.log 2>&1'
     case "$2" in

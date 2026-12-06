@@ -2,10 +2,11 @@
 
 Waveshare's ROS container has no aplay, so this talks to the sound system
 directly through ctypes (no extra install):
-  1. PulseAudio / PipeWire of the Pi (the container has its socket mounted),
-     so the sound goes where the desktop sends it, e.g. the USB speaker
-     or later Bluetooth headphones;
-  2. otherwise ALSA directly on the USB speaker (--device).
+  1. ALSA directly on the USB speaker (--device), if it is free;
+  2. otherwise PulseAudio / PipeWire of the Pi (the container has its socket
+     mounted), e.g. when the desktop's sound system holds the speaker.
+ALSA comes first because after an autostart boot PipeWire may have NO real
+output, only "Dummy Output": it then accepts the sound and plays it nowhere.
 
     piper ... --output-raw | python3 -m speaker.pcm_play --rate 22050
     python3 -m speaker.pcm_play --check     # short beep, reports which output works
@@ -16,6 +17,7 @@ import math
 import os
 import struct
 import sys
+import time
 
 PULSE_SOCKETS = ['/run/user/1000/pulse/native']
 
@@ -63,9 +65,16 @@ class Alsa:
         lib.snd_pcm_recover.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
         lib.snd_strerror.restype = ctypes.c_char_p
         self.lib, self.pcm = lib, ctypes.c_void_p()
-        r = lib.snd_pcm_open(ctypes.byref(self.pcm), device.encode(), 0, 0)  # 0 = playback
+        # NONBLOCK open: a busy speaker must fail at once, not wait forever. A player
+        # that was just cut off may still be letting go of it: retry for 0.6 s.
+        for _ in range(6):
+            r = lib.snd_pcm_open(ctypes.byref(self.pcm), device.encode(), 0, 1)  # playback, NONBLOCK
+            if r != -16:                                                        # -16 = EBUSY
+                break
+            time.sleep(0.1)
         if r < 0:
             raise OSError(f'ALSA {device}: {lib.snd_strerror(r).decode()}')
+        lib.snd_pcm_nonblock(self.pcm, 0)                                       # writes: blocking again
         # S16_LE (2), interleaved (3), 1 channel, allow resampling, 0.3 s latency
         r = lib.snd_pcm_set_params(self.pcm, 2, 3, 1, rate, 1, 300000)
         if r < 0:
@@ -89,7 +98,7 @@ class Alsa:
 
 def open_output(rate, backend, device):
     errors = []
-    for name in (['pulse', 'alsa'] if backend == 'auto' else [backend]):
+    for name in (['alsa', 'pulse'] if backend == 'auto' else [backend]):
         try:
             return Pulse(rate) if name == 'pulse' else Alsa(rate, device)
         except OSError as e:

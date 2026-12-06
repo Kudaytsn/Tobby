@@ -14,6 +14,7 @@ Scenes (positions are metres along the taught route from START):
   walker   someone crosses the route at 3.0 m (random speed and side) while the robot comes
   stopper  someone walks into the route at 3.0 m and stays standing there
   still    someone stands on the route at 3.0 m from the start (looks like a post)
+  close    someone crosses CLOSE in front (robot ~1 m before the crossing), slow or fast
 Writes routes/<name>/avoid_<scene>.png (needs opencv) with the driven path.
 """
 import math
@@ -85,11 +86,12 @@ def props_for(scene, geom):
         props.append(('box', lambda now, c=c, t=t: [(c, t, 0.30, 0.30)]))
         c, t = on_route(float(os.environ.get('PACK_AT', 5.3)), 0.05)
         props.append(('backpack', lambda now, c=c, t=t: [(c, t, 0.25, 0.35)]))
-    if scene in ('walker', 'stopper'):
+    if scene in ('walker', 'stopper', 'close'):
         c, t = on_route(3.0)
         n = np.array([-t[1], t[0]])
         start = {'t': None}
-        speed = random.uniform(0.6, 1.2) if scene == 'walker' else 0.8
+        speed = {'walker': random.uniform(0.6, 1.2), 'close': random.uniform(0.4, 1.2)}.get(scene, 0.8)
+        start['trigger'] = 1.9 if scene == 'close' else 1.0   # robot ~1.1 m / 2 m before the crossing
         side = random.choice((-1, 1))                 # comes from the left or the right
 
         def walker(now, c=c, t=t, n=n, start=start):
@@ -100,7 +102,7 @@ def props_for(scene, geom):
             if scene == 'stopper':
                 along = min(along, 0.0)               # ... and stops ON the route
             pos = c + side * along * n
-            swing = 0.12 * math.sin(k * 6.0) if (scene == 'walker' or along < 0) else 0.0
+            swing = 0.12 * math.sin(k * 6.0) if (scene != 'stopper' or along < 0) else 0.0
             return [(pos + 0.1 * t + swing * n, t, 0.12, 0.12),     # legs side by side,
                     (pos - 0.1 * t - swing * n, t, 0.12, 0.12)]     # swinging as it walks
         props.append(('walker', walker, start))
@@ -149,7 +151,7 @@ def run(scene, folder, seed=1, verbose=False, picture=False):
         prop_cells = np.zeros_like(occ)
         s_now = geom.s[follower.index]
         for p in props:
-            if p[0] == 'walker' and p[2]['t'] is None and s_now >= 1.0:   # robot 2 m before the crossing
+            if p[0] == 'walker' and p[2]['t'] is None and s_now >= p[2]['trigger']:
                 p[2]['t'] = t
             for c, tan, L, W in p[1](t):
                 r, cc = rect_cells(grid, np.asarray(c), np.asarray(tan), L, W)
@@ -221,12 +223,13 @@ def run(scene, folder, seed=1, verbose=False, picture=False):
     n = {k: said.count(k) for k in (SAY_OBSTACLE, SAY_PERSON, SAY_AROUND)}
     want = {'objects': {SAY_OBSTACLE: 2, SAY_PERSON: 0, SAY_AROUND: 0},
             'walker': {SAY_OBSTACLE: 0, SAY_AROUND: 0},
+            'close': {SAY_OBSTACLE: 0, SAY_AROUND: 0},
             'stopper': {SAY_OBSTACLE: 0, SAY_PERSON: 1, SAY_AROUND: 1},
             'still': {}}[scene]
     talk_ok = all(n[k] == v for k, v in want.items()) and (scene != 'walker' or n[SAY_PERSON] >= 1)
     if scene == 'still':      # legs together look like a post: object OR person handling is fine
         talk_ok = (n[SAY_OBSTACLE] == 1 and n[SAY_PERSON] == 0) or                   (n[SAY_OBSTACLE] == 0 and n[SAY_PERSON] == 1 and n[SAY_AROUND] == 1)
-    ok = (cmd.state == 'done' and min_clear > 0.10 and stops == 0 and worst_side < 0.25
+    ok = (cmd.state == 'done' and (min_clear > 0.10 or scene == 'close') and (stops == 0 or scene == 'close') and worst_side < 0.25
           and talk_ok and end < 0.35)
     dists = ' '.join(f'{d:.2f}' for d, w_ in zip(say_dist, said) if w_ == SAY_OBSTACLE)
     line = (f'{scene:8s} seed {seed:2d}: {"OK     " if ok else "PROBLEM"} {cmd.state} {t:4.0f} s | '
@@ -278,7 +281,7 @@ def main():
     scene = args[0] if args and not os.path.isdir(args[0]) else 'all'
     folder = next((a for a in args if os.path.isdir(a)), os.path.join(HERE, '..', 'routes', 'demo'))
     runs = int(os.environ.get('RUNS', 10))
-    scenes = ['objects', 'walker', 'stopper', 'still'] if scene == 'all' else [scene]
+    scenes = ['objects', 'walker', 'stopper', 'still', 'close'] if scene == 'all' else [scene]
     total = good = 0
     for sc in scenes:
         for seed in range(1, runs + 1):

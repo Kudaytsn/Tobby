@@ -28,8 +28,9 @@ BRAKE (brake_drive: true): driving commands go THROUGH this node.
   ROUTE: /cmd_vel_nav (route follower, guide_nav/route_node.py). route_node goes
   round obstacles itself, so here only an EMERGENCY stop (nav_stop_distance 0 = OFF): something within
   nav_stop_distance in a strip nav_half_width wide, or no lidar -> no forward (it
-  may still turn on the spot), silent, logged as "EMERGENCY STOP ...". Moving the joystick
-  takes over at once; the route gets the wheels back joy_hold s after you let go.
+  may still turn on the spot), says "Stop. Obstacle ahead." if still blocked after 1 s, logged as "EMERGENCY STOP ...". Moving the joystick
+  is IGNORED while the route runs (started with A, also while it waits for RT);
+  after pause / arrival the sticks work again.
   DODGE (dodge: true): holding forward toward an obstacle closer than
   dodge_distance -> it steers itself to the smallest turn (15 deg steps, keeps the
   side it chose) whose path is free for dodge_clear m, slower while turning, and
@@ -171,6 +172,10 @@ class PaceControl(Node):
         self.nav_corridor = Corridor(half_width=gp('nav_half_width'), length=1.0)
         self.front_nav = math.inf
         self.last_nav_log = -1e9
+        self.nav_braking = False   # emergency stop active (route)
+        self.nav_brake_since = None
+        self.nav_brake_said = -1e9
+        self.nav_free_since = None
         self.last_scan_time = None
         self.drive_cmd = None      # last command (joystick or route follower)
         self.drive_nav = False     # ... it came from the route follower
@@ -291,6 +296,15 @@ class PaceControl(Node):
                      self.now_s() - self.last_scan_time <= self.brake_scan_timeout)
             if x > 0.0 and (not fresh or self.front_nav <= self.nav_stop):
                 now = self.now_s()
+                self.nav_free_since = None
+                if not self.nav_braking:
+                    self.nav_brake_since = now
+                self.nav_braking = True
+                # brakes at once, but SAYS it only if still blocked after 1 s (someone walking
+                # past is gone by then: no "obstacle" for people); again every 8 s
+                if now - self.nav_brake_since >= 1.0 and now - self.nav_brake_said >= 8.0:
+                    self.nav_brake_said = now
+                    self.speech_pub.publish(String(data='Stop. Obstacle ahead.'))
                 if now - self.last_nav_log > 1.0:      # say WHY in the log (demo.log)
                     self.last_nav_log = now
                     what = ('no lidar' if not fresh else
@@ -298,6 +312,12 @@ class PaceControl(Node):
                             f'y {self.front_nav_pt[1]:+.2f} (robot frame)')
                     self.get_logger().warn(f'EMERGENCY STOP while following the route: {what}')
                 return 0.0, z, 'STOP'                  # turning on the spot is still allowed
+            if self.nav_braking and x > 0.0:           # free again for 1 s: a new stop is a new event
+                now = self.now_s()
+                self.nav_free_since = self.nav_free_since or now
+                if now - self.nav_free_since > 1.0:
+                    self.nav_braking = False
+                    self.nav_brake_said = -1e9
             return x, z, ''
         user_turning = abs(z) > 0.15
         z *= self.turn_gain
@@ -369,11 +389,11 @@ class PaceControl(Node):
 
     def on_drive(self, msg: Twist):
         now = self.now_s()
+        if now - self.nav_time < 0.5:
+            return                 # the route is running (demo): the sticks are ignored
         moving = max(abs(msg.linear.x), abs(msg.linear.y), abs(msg.angular.z)) > 0.01
         if moving:
             self.joy_time = now
-        elif now - self.nav_time < 0.5 and now - self.joy_time > self.joy_hold:
-            return                 # joystick idle and the route follower is driving
         self.drive_cmd, self.drive_nav, self.drive_time = msg, False, now
         self.send_drive()
 

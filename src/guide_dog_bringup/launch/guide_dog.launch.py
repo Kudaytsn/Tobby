@@ -39,10 +39,18 @@ def generate_launch_description():
 
     ugv_launch = os.path.join(get_package_share_directory('ugv_bringup'), 'launch',
                               'bringup_lidar.launch.py')
-    actions.append(IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(ugv_launch),
-        launch_arguments={'use_rviz': 'false'}.items(),
-        condition=on('robot')))
+    # Waveshare's bringup also runs a joint_state_publisher (namespace ugv) that sends
+    # "gimbal straight ahead" 10x a second on /ugv/joint_states, the topic ugv_driver
+    # turns into gimbal commands: it overrides sign_reader, the gimbal never moves.
+    # Rename ITS topic (and robot_state_publisher's, which reads it) to
+    # /ugv/joint_states_urdf. The relative name only matches nodes in namespace ugv,
+    # so ugv_driver (no namespace) keeps listening on /ugv/joint_states = sign_reader.
+    actions.append(GroupAction([
+        SetRemap(src='joint_states', dst='joint_states_urdf'),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(ugv_launch),
+            launch_arguments={'use_rviz': 'false'}.items()),
+    ], condition=on('robot')))
 
     # Joystick. With pace_control on, its /cmd_vel is renamed to /cmd_vel_joy and
     # pace_control passes it on to the wheels with the obstacle brake applied.

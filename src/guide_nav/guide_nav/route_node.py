@@ -20,7 +20,9 @@ mode: follow   loads route_file, waits for the gamepad A button (or "start"),
 Subscribes:
   /route/cmd     (std_msgs/String)  start | stop | restart | save | home (= back on START)
   /joy           (sensor_msgs/Joy)  A (joy_start_button) = start / pause,
-                                    B (joy_reset_button) = robot is back on the START mark
+                                    B (joy_reset_button) = robot is back on the START mark,
+                                    RT held (hold_axis / hold_button) = may walk; let go ->
+                                    stops at once, "Handle released. Stopping." (hold_to_walk)
   /scan          (sensor_msgs/LaserScan)  lidar, for obstacles (follow mode)
 Publishes:
   /cmd_vel_nav   (geometry_msgs/Twist)
@@ -41,6 +43,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import Joy, LaserScan
 from std_msgs.msg import String
+from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from guide_nav.avoid import AvoidConfig, Avoider, MapGrid
@@ -64,6 +67,20 @@ class Route(Node):
         self.declare_parameter('joy_start_button', 0)         # Xbox-style A = 0; -1 = off
         self.declare_parameter('joy_reset_button', 1)         # B = "I put you back on START"; -1 = off
         self.declare_parameter('pose_timeout', 1.0)           # s: older position -> stand still
+        # Hold to walk: the route only drives while RT is held (the user's grip)
+        self.declare_parameter('hold_to_walk', True)
+        self.declare_parameter('hold_axis', 5)                # RT as an axis (Xbox-style: 5); -1 = none
+        self.declare_parameter('hold_axis_rest', 1.0)         # its value when NOT pressed
+        self.declare_parameter('hold_button', -1)             # RT as a button instead (often 7); -1 = none
+        self.declare_parameter('hold_timeout', 0.0)           # s without /joy -> counts as let go (0 = off)
+        # Start: AMCL is told "you stand on START, give or take this much", then makes
+        # settle_updates position fixes standing still (lidar vs map) before "ready".
+        self.declare_parameter('init_xy_sigma', 0.30)         # m
+        self.declare_parameter('init_yaw_sigma_deg', 25.0)   # deg
+        self.declare_parameter('settle_updates', 12)          # fixes at 4 per second
+        # A pressed at the start: refuse to go if the robot is clearly not on START
+        self.declare_parameter('start_tolerance', 0.5)        # m from the START point
+        self.declare_parameter('start_max_turn_deg', 60.0)    # deg off the route's direction
         for f in dataclasses.fields(FollowConfig):            # follow.speed etc., see route.py
             self.declare_parameter('follow.' + f.name, f.default)
         for f in dataclasses.fields(AvoidConfig):             # avoid.band etc., see avoid.py
@@ -80,7 +97,20 @@ class Route(Node):
         self.joy_button = gp('joy_start_button')
         self.reset_button = gp('joy_reset_button')
         self.prev_joy = self.prev_reset = False
-        self.reinit = 0
+        self.hold_to_walk = gp('hold_to_walk')
+        self.hold_axis, self.hold_rest = gp('hold_axis'), gp('hold_axis_rest')
+        self.hold_button, self.hold_timeout = gp('hold_button'), gp('hold_timeout')
+        self.grip = False          # RT held right now
+        self.joy_msg_time = None
+        self.said_release = False  # "Handle released" said for this let-go
+        self.init_xy_sigma = gp('init_xy_sigma')
+        self.init_yaw_sigma = math.radians(gp('init_yaw_sigma_deg'))
+        self.settle_updates = gp('settle_updates')
+        self.start_tolerance = gp('start_tolerance')
+        self.start_max_turn = math.radians(gp('start_max_turn_deg'))
+        self.settle = None         # position settling in progress: {'step', 'resend', 'say'}
+        self.nomotion = self.create_client(Empty, 'request_nomotion_update')   # AMCL
+        self.said_no_nomotion = False
         self.cfg = FollowConfig(**{f.name: gp('follow.' + f.name)
                                    for f in dataclasses.fields(FollowConfig)})
 
@@ -88,6 +118,7 @@ class Route(Node):
         self.tf_listener = TransformListener(self.tf, self)
         self.cmd_pub = self.create_publisher(Twist, gp('cmd_topic'), 10)
         self.speech_pub = self.create_publisher(String, '/speech', 10)
+        self.urgent_pub = self.create_publisher(String, '/speech/urgent', 10)
         self.status_pub = self.create_publisher(String, '/route/status', 10)
         self.init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
         self.create_subscription(String, '/route/cmd', self.on_cmd, 10)
@@ -140,6 +171,7 @@ class Route(Node):
         self.create_timer(1.0 / gp('rate'), self.tick)
         self.create_timer(0.5, lambda: self.status_pub.publish(String(data=self.status)))
         self.create_timer(2.0, self.send_initial_pose)
+        self.create_timer(0.25, self.settle_tick)
 
     # ---------- position ----------
     def pose(self):
@@ -205,11 +237,41 @@ class Route(Node):
         return d
 
     def send_initial_pose(self):
-        """Tell AMCL where the robot stands, until it answers with a position
-        (and a few times after 'back at start', gamepad B)."""
-        if self.init_xyyaw is None or (self.located and self.reinit <= 0):
+        """Tell AMCL where the robot stands, until it answers with a position."""
+        if self.init_xyyaw is None or self.located:
             return
-        self.reinit = max(self.reinit - 1, 0)
+        self.publish_initial_pose()
+
+    def begin_settle(self, say, resend):
+        """Standing still on START: (resend the START pose,) let AMCL fix the position
+        settle_updates times from the lidar, THEN say `say` (and accept A)."""
+        self.settle = {'step': 0, 'resend': resend, 'say': say}
+
+    def settle_tick(self):
+        st = self.settle
+        if st is None:
+            return
+        st['step'] += 1
+        if st['resend'] and st['step'] <= 2:              # twice, in case one is missed
+            self.publish_initial_pose()
+            return
+        if st['step'] <= (2 if st['resend'] else 0) + self.settle_updates:
+            if self.nomotion.service_is_ready():
+                self.nomotion.call_async(Empty.Request())
+            elif not self.said_no_nomotion:
+                self.said_no_nomotion = True
+                self.get_logger().warn('AMCL request_nomotion_update not available: no settling')
+            return
+        self.settle = None
+        pose = self.pose()
+        if pose is not None:
+            self.get_logger().info(f'position settled: x {pose[0]:.2f} y {pose[1]:.2f} '
+                                   f'yaw {math.degrees(pose[2]):.0f} deg')
+        self.say(st['say'])
+        if self.autostart and st['say'] == 'Route ready.':
+            self.start()
+
+    def publish_initial_pose(self):
         x, y, yaw = self.init_xyyaw
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = self.map_frame
@@ -217,19 +279,49 @@ class Route(Node):
         msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
         msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
         msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
-        msg.pose.covariance[0] = msg.pose.covariance[7] = 0.25 ** 2   # +-0.25 m
-        msg.pose.covariance[35] = math.radians(15.0) ** 2             # +-15 deg
+        msg.pose.covariance[0] = msg.pose.covariance[7] = self.init_xy_sigma ** 2
+        msg.pose.covariance[35] = self.init_yaw_sigma ** 2
         self.init_pub.publish(msg)
 
     # ---------- commands ----------
     def on_joy(self, msg: Joy):
         down = lambda b: 0 <= b < len(msg.buttons) and msg.buttons[b] == 1  # noqa: E731
         a, b = down(self.joy_button), down(self.reset_button)
+        self.joy_msg_time = self.get_clock().now().nanoseconds * 1e-9
+        held = down(self.hold_button)
+        if 0 <= self.hold_axis < len(msg.axes):
+            off = abs(msg.axes[self.hold_axis] - self.hold_rest)   # 0 = resting, 2 = fully pressed
+            held = held or off > (0.6 if self.grip else 1.0)       # a bit of hysteresis
+        self.set_grip(held)
         if a and not self.prev_joy and self.mode == 'follow':
             self.stop('Paused.') if self.active else self.start()
         if b and not self.prev_reset and self.mode == 'follow':
             self.back_to_start()
         self.prev_joy, self.prev_reset = a, b
+
+    def set_grip(self, held):
+        if held == self.grip:
+            return
+        self.grip = held
+        self.get_logger().info('RT ' + ('held' if held else 'LET GO'))
+        if not (self.hold_to_walk and self.active):
+            return
+        if held:
+            self.said_release = False
+            self.say("Let's go.")
+        else:
+            self.cmd_pub.publish(Twist())                 # stop at once
+            if not self.said_release:
+                self.said_release = True
+                self.say_urgent('Handle released. Stopping.')
+
+    def gripped(self, now):
+        if not self.hold_to_walk:
+            return True
+        if self.hold_timeout > 0 and (self.joy_msg_time is None
+                                      or now - self.joy_msg_time > self.hold_timeout):
+            self.set_grip(False)                          # gamepad gone quiet = let go
+        return self.grip
 
     def back_to_start(self):
         """The robot was carried back to the START mark: route from the top, and
@@ -238,9 +330,7 @@ class Route(Node):
         self.follower = RouteFollower(self.points, self.cfg)
         self.avoider = Avoider(self.points, self.avoid_cfg, self.grid)
         self.decision = None
-        self.reinit = 3
-        self.send_initial_pose()
-        self.say('Back at start. Press A to go.')
+        self.begin_settle('Back at start. Press A to go.', resend=True)
 
     def on_cmd(self, msg: String):
         cmd = msg.data.strip().lower()
@@ -263,11 +353,30 @@ class Route(Node):
             self.follower = RouteFollower(self.points, self.cfg)   # finished: from the top
             self.avoider = Avoider(self.points, self.avoid_cfg, self.grid)
             self.decision = None
-        if not self.located:
+        if not self.located or self.settle is not None:
             self.say('I do not know where I am yet.')
             return
+        pose = self.pose()
+        if pose is None:
+            self.say('I do not know where I am yet.')
+            return
+        if self.follower.index == 0:                      # at the start: really on START?
+            p0 = self.points[0]
+            k = next((i for i, s in enumerate(self.follower.s) if s >= 0.3), len(self.points) - 1)
+            heading = math.atan2(self.points[k][1] - p0[1], self.points[k][0] - p0[0])
+            dist = math.hypot(pose[0] - p0[0], pose[1] - p0[1])
+            turn = math.atan2(math.sin(pose[2] - heading), math.cos(pose[2] - heading))
+            self.get_logger().info(f'START check: {dist:.2f} m from START, '
+                                   f'{math.degrees(turn):+.0f} deg off the route direction')
+            if dist > self.start_tolerance or abs(turn) > self.start_max_turn:
+                self.get_logger().warn('START refused: not on the START mark (or position wrong)')
+                self.say('Please check my start position, then press B.')
+                return
         self.active = True
         self.say('Starting the route.')
+        if self.hold_to_walk and not self.grip:
+            self.said_release = True                      # don't also say "Handle released"
+            self.say('Hold the trigger to walk.')
 
     def stop(self, text=None):
         self.active = False
@@ -283,9 +392,7 @@ class Route(Node):
             if not self.located:
                 self.located = True
                 if self.mode == 'follow':
-                    self.say('Route ready.')
-                    if self.autostart:
-                        self.start()
+                    self.begin_settle('Route ready.', resend=False)
             self.lost_since, self.said_lost = None, False
         elif self.lost_since is None:
             self.lost_since = now
@@ -304,6 +411,11 @@ class Route(Node):
             if not self.said_lost and now - self.lost_since > 2.0:
                 self.said_lost = True
                 self.say('I lost my position. Waiting.')
+            return
+
+        if not self.gripped(now):              # hold to walk: RT not held -> stand still
+            self.cmd_pub.publish(Twist())      # (keeps the sticks locked out too)
+            self.status = 'waiting: hold RT to walk'
             return
 
         d = self.avoid(now)                    # obstacles: may shift the route sideways
@@ -346,6 +458,11 @@ class Route(Node):
     def say(self, text):
         self.get_logger().info(text)
         self.speech_pub.publish(String(data=text))
+
+    def say_urgent(self, text):
+        """Cuts off whatever is being said (speaker /speech/urgent)."""
+        self.get_logger().info(text)
+        self.urgent_pub.publish(String(data=text))
 
 
 def main(args=None):

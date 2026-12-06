@@ -5,6 +5,16 @@ route:
     joy_reset_button: 1      # gamepad B = "I put you back on the START mark" (-1 = off)
     autostart: false         # true: drive off as soon as the position is known
     pose_timeout: 1.0        # s without a fresh position -> stand still
+    hold_to_walk: true       # route only drives while RT is held; let go -> stop + "Handle released."
+    hold_axis: 5             # RT axis number (check: ros.sh ros2 topic echo /joy while pressing RT)
+    hold_axis_rest: 1.0      # RT axis value when not pressed
+    hold_button: -1          # if RT shows up as a BUTTON instead: its number (often 7)
+    hold_timeout: 0.0        # s without gamepad messages -> counts as let go (0 = off)
+    init_xy_sigma: 0.30      # m: how far off START the robot may stand (AMCL search area)
+    init_yaw_sigma_deg: 25.0 # deg: how crooked it may stand
+    settle_updates: 12       # position fixes standing still before "Route ready." / "Back at start"
+    start_tolerance: 0.5     # m: A at the start refuses if it is further than this from START
+    start_max_turn_deg: 60.0 # deg: ... or turned further than this from the route direction
     follow:                  # see guide_nav/route.py (test changes with tools/route_sim.py)
       speed: 0.30            # m/s on straight parts (walking pace: 0.3 slow .. 0.7 fast)
       lookahead: 0.35        # m ahead it aims at: smaller = follows tighter but wobbles

@@ -36,7 +36,12 @@ python3 -c 'import numpy, onnxruntime; from rapidocr_onnxruntime import RapidOCR
 
 echo "== 3. build our workspace"
 cd "$WS" || exit 1
-colcon build --symlink-install 2>&1 | grep -E 'Finished|Failed|Summary|ERROR|error:' | head -12
+colcon build --symlink-install > /tmp/colcon_build.log 2>&1; BUILD_RC=$?
+grep -E 'Finished|Failed|Summary|ERROR|error:' /tmp/colcon_build.log | head -12
+if [ $BUILD_RC -ne 0 ]; then
+  bad "build FAILED (full output: /tmp/colcon_build.log inside the container)"
+  exit 1
+fi
 if [ -f "$WS/install/setup.bash" ]; then
   ok "built: ros.sh now loads it automatically"
   source "$WS/install/setup.bash"

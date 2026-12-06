@@ -34,8 +34,10 @@ DEFAULT_PHRASES = [
     'I lost my position. Waiting.', 'I do not know where I am yet.',
     'Be careful, obstacle ahead.', 'Someone walking by.', 'Going around.',
     'Back at start. Press A to go.',
+    'Please check my start position, then press B.',
+    'Handle released. Stopping.', 'Hold the trigger to walk.', "Let's go.",
     # sign_reader
-    'Looking for signs.', 'I could not find any readable signs.',
+    'Looking for signs.', 'I could not find any readable signs.', 'Done looking.',
     'Sign reading is not available.',
     'Stop sign ahead.', 'Stop sign on your left.', 'Stop sign on your right.',
 ] + [f'Traffic light {where}. {look} Please check before crossing.'

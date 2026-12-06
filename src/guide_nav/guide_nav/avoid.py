@@ -55,9 +55,12 @@ class AvoidConfig:
     detour_speed: float = 0.8    # x speed during a detour
     moving_dist: float = 0.20    # m it must move within moving_time (odom frame) = someone walking
     moving_time: float = 0.4     # s
+    slow_moving_dist: float = 0.25   # m moved in total over >= 0.6 s (up to 1.2 s) = someone walking slowly
+    still_dist: float = 0.12     # m: an OBJECT must stay within this (else: keep watching, it may be a person)
     person_wait: float = 3.0     # s a person may stand still in the way before going round
     clear_time: float = 1.0      # s the way must stay clear before driving on after waiting
     say_again: float = 6.0       # s before the same sentence may be said again
+    stop_repeat: float = 8.0     # s: while it stands still for something, say why again this often
     cluster_gap: float = 0.12    # m between lidar points that starts a new blob
     leg_min_width: float = 0.03  # m: a leg blob is between these widths
     leg_max_width: float = 0.20  # m: wider blob = not a leg (box side, backpack)
@@ -225,6 +228,9 @@ class Avoider:
         self.clear_since = None
         self.person_since = None
         self.said = {}               # sentence -> time
+        self.stopped = False         # standing still for something (last update)
+        self.stop_said = -1e9        # when the reason for standing still was last said
+        self.last_said = -1e9        # when anything was last said
 
     # ---------- helpers ----------
     def _clean(self, grid):
@@ -339,6 +345,35 @@ class Avoider:
 
     # ---------- main ----------
     def update(self, xy, s_robot, now, xy_odom=None):
+        """See _update. On top: it NEVER stands still without saying why. Each time
+        it stops (and every stop_repeat s while it stays stopped) it says the reason."""
+        out = self._update(xy, s_robot, now, xy_odom)
+        if out.say:
+            self.last_said = now
+        deciding = out.status.startswith('something')      # not yet known: person or object?
+        if out.stop and deciding:
+            # standing still for at most confirm_time while it finds out what it is: say
+            # NOTHING yet (it would say "obstacle" for someone walking by), the right
+            # sentence comes once it knows. Counts as not stopped yet for the rule below.
+            return out
+        if out.stop:
+            why = SAY_PERSON if self.state == 'person' else SAY_OBSTACLE
+            if out.say:
+                self.stop_said = now
+            elif not self.stopped:                          # it just stopped
+                if now - self.said.get(why, -1e9) > self.cfg.stop_repeat:   # (not said just now)
+                    out.say = why
+                    self.said[why] = self.last_said = self.stop_said = now
+                else:
+                    self.stop_said = now
+            elif now - max(self.stop_said, self.said.get(why, -1e9)) >= self.cfg.stop_repeat:
+                # still standing: say it again
+                out.say = why
+                self.said[why] = self.last_said = self.stop_said = now
+        self.stopped = out.stop
+        return out
+
+    def _update(self, xy, s_robot, now, xy_odom=None):
         """xy: lidar points in the map frame IN SCAN ORDER (for blob finding),
         s_robot: where the robot is along the route, now: time in s,
         xy_odom: the same points in the odom frame (smooth, no AMCL corrections):
@@ -434,6 +469,10 @@ class Avoider:
             if len(self.moves) >= 2:                  # moved in 2+ scans in a row, not one jump
                 self.last_moving = now
                 self.is_person = True                 # it walked: a person (stays so while tracked)
+        span, net = now - t0, float(np.hypot(*(g['centroid'] - p0)))
+        if span >= 0.6 and net >= c.slow_moving_dist:  # slow but steady: someone walking slowly
+            self.last_moving = now
+            self.is_person = True
         moving = self.last_moving is not None and now - self.last_moving < 1.0
         votes = [v for _, v in self.shapes]
         legs = len(votes) >= 5 and sum(votes) >= 0.7 * len(votes)   # legs in most recent scans
@@ -473,6 +512,11 @@ class Avoider:
             out.factor = c.slow
             out.stop = dist <= c.stop_dist
             out.status = f'something {dist:.2f} m ahead, checking'
+            return out
+        if self.detour is None and net > c.still_dist:  # not still: maybe someone, keep watching
+            out.factor = c.slow
+            out.stop = dist <= c.stop_dist
+            out.status = f'something {dist:.2f} m ahead, checking (it moves {net:.2f} m)'
             return out
         if self.state != 'blocked':
             self._say(SAY_OBSTACLE, now, out)
