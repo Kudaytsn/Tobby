@@ -25,8 +25,10 @@ BRAKE (brake_drive: true): driving commands go THROUGH this node.
   Reverse and turning always pass, so you can back away / turn. No lidar for
   brake_scan_timeout s -> forward blocked. "Stop. Obstacle ahead." only when the
   brake stops you while pushing forward (once). brake_slow_down: true = old ramp.
-  ROUTE: /cmd_vel_nav (route follower, guide_nav/route_node.py) goes through the
-  same brake. Blocked -> it stands still (no turning either). Moving the joystick
+  ROUTE: /cmd_vel_nav (route follower, guide_nav/route_node.py). route_node goes
+  round obstacles itself, so here only an EMERGENCY stop (nav_stop_distance 0 = OFF): something within
+  nav_stop_distance in a strip nav_half_width wide, or no lidar -> no forward (it
+  may still turn on the spot), silent, logged as "EMERGENCY STOP ...". Moving the joystick
   takes over at once; the route gets the wheels back joy_hold s after you let go.
   DODGE (dodge: true): holding forward toward an obstacle closer than
   dodge_distance -> it steers itself to the smallest turn (15 deg steps, keeps the
@@ -96,6 +98,10 @@ class PaceControl(Node):
         self.declare_parameter('brake_release', 0.15)         # m past stop_distance to un-block
         self.declare_parameter('brake_clear_time', 0.5)       # s it must stay clear to un-block
         self.declare_parameter('brake_scan_timeout', 0.5)     # s without /scan -> no forward
+        # Route follower (/cmd_vel_nav): it goes round obstacles itself (guide_nav/avoid.py),
+        # so here only an EMERGENCY stop: closer, in a strip as wide as the robot.
+        self.declare_parameter('nav_stop_distance', 0.25)     # m from the front edge
+        self.declare_parameter('nav_half_width', 0.18)        # m: strip checked straight ahead
         self.declare_parameter('turn_gain', 1.5)              # x joystick turning speed
         self.declare_parameter('dodge', True)                 # steer around obstacles
         self.declare_parameter('dodge_distance', 1.0)         # m: start steering when closer
@@ -161,6 +167,10 @@ class PaceControl(Node):
         self.clear_since = None
         self.pushing_blocked = False
         self.brake_scan_timeout = gp('brake_scan_timeout')
+        self.nav_stop = gp('nav_stop_distance')
+        self.nav_corridor = Corridor(half_width=gp('nav_half_width'), length=1.0)
+        self.front_nav = math.inf
+        self.last_nav_log = -1e9
         self.last_scan_time = None
         self.drive_cmd = None      # last command (joystick or route follower)
         self.drive_nav = False     # ... it came from the route follower
@@ -204,6 +214,7 @@ class PaceControl(Node):
         angles = np.arctan2(np.sin(angles), np.cos(angles))  # wrap to [-pi, pi]
         xy = scan_to_xy(angles, r, max(scan.range_min, self.min_range), scan.range_max)
         self.front_distance, _ = nearest_ahead(xy, self.footprint, self.corridor)
+        self.front_nav, self.front_nav_pt = nearest_ahead(xy, self.footprint, self.nav_corridor)
         self.xy = xy
         self.last_scan_time = self.now_s()
 
@@ -270,13 +281,24 @@ class PaceControl(Node):
         Pushing forward toward an obstacle: steer around it (smallest free turn,
         keeping the side once chosen); no way round -> hard stop.
         nav=True: the command is from the route follower: no turn_gain, no dodge,
-        and blocked means stand still."""
+        and blocked means no forward (turning on the spot is allowed)."""
         blocked = self.update_block()
         if nav:
             self.dodge_side, self.target_heading = 0, None
-            if x > 0.0 and blocked:
-                return 0.0, 0.0, 'STOP'
-            return (self.brake_forward(x) if x > 0.0 else x), z, ''
+            if self.nav_stop <= 0.0:                   # emergency stop switched off
+                return x, z, ''
+            fresh =(self.last_scan_time is not None and
+                     self.now_s() - self.last_scan_time <= self.brake_scan_timeout)
+            if x > 0.0 and (not fresh or self.front_nav <= self.nav_stop):
+                now = self.now_s()
+                if now - self.last_nav_log > 1.0:      # say WHY in the log (demo.log)
+                    self.last_nav_log = now
+                    what = ('no lidar' if not fresh else
+                            f'something {self.front_nav:.2f} m ahead at x {self.front_nav_pt[0]:.2f} '
+                            f'y {self.front_nav_pt[1]:+.2f} (robot frame)')
+                    self.get_logger().warn(f'EMERGENCY STOP while following the route: {what}')
+                return 0.0, z, 'STOP'                  # turning on the spot is still allowed
+            return x, z, ''
         user_turning = abs(z) > 0.15
         z *= self.turn_gain
         if x < 0.0 or user_turning:                    # you steer / reverse: you're in charge
@@ -391,10 +413,11 @@ class PaceControl(Node):
             self.est_yaw = self.wrap(self.est_yaw + self.last_turn * min(now - self.last_send_time, 0.2))
         self.last_send_time, self.last_turn = now, out.angular.z
         # Speak only when it has to STOP you (no way round) while you push forward,
-        # once. Dodging is silent; nothing when you already let go.
+        # once. Dodging is silent; nothing when you already let go. The route follower
+        # speaks for itself ("Be careful, obstacle ahead."), so not while it drives.
         now_blocked = self.drive_mode == 'STOP'
         near = self.front_distance <= self.stop_dist + self.brake_release  # not "no lidar yet"
-        if now_blocked and not self.pushing_blocked and near:
+        if now_blocked and not self.pushing_blocked and near and not self.drive_nav:
             self.warn_obstacle()
         self.pushing_blocked = now_blocked
 

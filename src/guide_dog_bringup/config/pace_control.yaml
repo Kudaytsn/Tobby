@@ -25,6 +25,11 @@ pace_control:
     brake_slow_down: false # true = slow down from slow_distance (jittery with lidar noise)
     brake_release: 0.15    # m
     brake_clear_time: 0.5  # s
+    # While the ROUTE drives (/cmd_vel_nav): route_node goes round obstacles itself,
+    # this is only an emergency stop, logged as "EMERGENCY STOP ..." in demo.log.
+    # 0.0 = OFF (no emergency stop at all while the route drives). Was 0.25.
+    nav_stop_distance: 0.0   # m from the front edge
+    nav_half_width: 0.18     # m, strip straight ahead
     turn_gain: 1.5         # x joystick turning speed (was too slow)
     # Dodge: holding forward toward an obstacle -> steer around it by itself
     # OFF: navigation (dodging, paths) is done separately. Only detect + hard stop.
@@ -44,7 +49,7 @@ pace_control:
     handle_timeout: 0.5
 
     # --- user following (rear lidar, see pace_control/follow.py) ---
-    follow_user: true
+    follow_user: false      # OFF: not used by the route demo (stop = gamepad A, later a hold-to-walk button)
     follow:                      # ROS parameter names follow.zone_min etc.
       zone_min: 0.30             # m behind the lidar (closer = robot / handle pole)
       zone_max: 1.40

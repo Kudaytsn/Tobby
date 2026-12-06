@@ -1,0 +1,6 @@
+# Code runs on the Pi (Linux): always LF line endings, even on a Windows checkout
+* text=auto eol=lf
+*.pdf binary
+*.png binary
+*.stl binary
+*.pgm binary

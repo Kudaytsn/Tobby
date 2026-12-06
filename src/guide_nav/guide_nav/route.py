@@ -89,12 +89,29 @@ class RouteFollower:
         if len(points) < 2:
             raise ValueError('a route needs at least 2 points')
         self.cfg = cfg or FollowConfig()
-        self.pts = [(p[0], p[1]) for p in points]
+        self.base = [(p[0], p[1]) for p in points]
+        n = len(self.base)
+        self.normals = []   # left normal at each point, for detours (avoid.py)
+        for i in range(n):
+            a, b = self.base[max(i - 1, 0)], self.base[min(i + 1, n - 1)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L = math.hypot(dx, dy) or 1.0
+            self.normals.append((-dy / L, dx / L))
+        self.set_offsets(None)
+        self.index = 0
+        self.turning = False
+
+    def set_offsets(self, offsets):
+        """Shift the route sideways by offsets[i] m at point i (left = +), for a detour
+        round an obstacle. None = the taught route. The point numbers stay the same."""
+        if offsets is None:
+            self.pts = list(self.base)
+        else:
+            self.pts = [(x + o * nx, y + o * ny)
+                        for (x, y), (nx, ny), o in zip(self.base, self.normals, offsets)]
         self.s = [0.0]   # distance along the route at each point
         for a, b in zip(self.pts, self.pts[1:]):
             self.s.append(self.s[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
-        self.index = 0
-        self.turning = False
 
     def _nearest(self, x, y):
         best, best_d = self.index, float('inf')

@@ -12,10 +12,16 @@ mode: follow   loads route_file, waits for the gamepad A button (or "start"),
                then publishes driving commands on /cmd_vel_nav. pace_control passes
                them to the wheels with the obstacle HARD STOP applied; moving the
                joystick always takes over.
+               Obstacles ON the route ahead (guide_nav/avoid.py, settings avoid.* in
+               route.yaml): an object -> "Be careful, obstacle ahead." and it drives
+               round it, back onto the route; a person -> "Someone walking by." and it
+               waits, going round only if they stay. Walls of the saved map don't count.
 
 Subscribes:
-  /route/cmd     (std_msgs/String)  start | stop | restart | save
-  /joy           (sensor_msgs/Joy)  joy_start_button = start / pause
+  /route/cmd     (std_msgs/String)  start | stop | restart | save | home (= back on START)
+  /joy           (sensor_msgs/Joy)  A (joy_start_button) = start / pause,
+                                    B (joy_reset_button) = robot is back on the START mark
+  /scan          (sensor_msgs/LaserScan)  lidar, for obstacles (follow mode)
 Publishes:
   /cmd_vel_nav   (geometry_msgs/Twist)
   /initialpose   (PoseWithCovarianceStamped) tells AMCL where the robot starts
@@ -27,14 +33,17 @@ import dataclasses
 import math
 import os
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import Joy
+from sensor_msgs.msg import Joy, LaserScan
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from guide_nav.avoid import AvoidConfig, Avoider, MapGrid
 from guide_nav.route import FollowConfig, Recorder, RouteFollower, load_route, save_route
 
 
@@ -46,23 +55,32 @@ class Route(Node):
         self.declare_parameter('route_file', '')
         self.declare_parameter('map_frame', 'map')
         self.declare_parameter('base_frame', 'base_footprint')
+        self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('cmd_topic', '/cmd_vel_nav')
         self.declare_parameter('rate', 20.0)                  # Hz
         self.declare_parameter('spacing', 0.10)               # m between recorded points
         self.declare_parameter('init_pose', 'none')           # start | origin | none
         self.declare_parameter('autostart', False)            # follow without waiting for A
         self.declare_parameter('joy_start_button', 0)         # Xbox-style A = 0; -1 = off
+        self.declare_parameter('joy_reset_button', 1)         # B = "I put you back on START"; -1 = off
         self.declare_parameter('pose_timeout', 1.0)           # s: older position -> stand still
         for f in dataclasses.fields(FollowConfig):            # follow.speed etc., see route.py
             self.declare_parameter('follow.' + f.name, f.default)
+        for f in dataclasses.fields(AvoidConfig):             # avoid.band etc., see avoid.py
+            self.declare_parameter('avoid.' + f.name, f.default)
+        self.declare_parameter('scan_topic', '/scan')
+        self.declare_parameter('scan_min_range', 0.22)        # m: closer = the robot itself
 
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
         self.mode = gp('mode')
         self.file = gp('route_file')
         self.map_frame, self.base_frame = gp('map_frame'), gp('base_frame')
+        self.odom_frame = gp('odom_frame')
         self.pose_timeout = gp('pose_timeout')
         self.joy_button = gp('joy_start_button')
-        self.prev_joy = False
+        self.reset_button = gp('joy_reset_button')
+        self.prev_joy = self.prev_reset = False
+        self.reinit = 0
         self.cfg = FollowConfig(**{f.name: gp('follow.' + f.name)
                                    for f in dataclasses.fields(FollowConfig)})
 
@@ -96,6 +114,22 @@ class Route(Node):
         else:
             self.points = load_route(self.file)
             self.follower = RouteFollower(self.points, self.cfg)
+            # Obstacles on the route: go round objects, wait for people (guide_nav/avoid.py)
+            self.avoid_cfg = AvoidConfig(**{f.name: gp('avoid.' + f.name)
+                                            for f in dataclasses.fields(AvoidConfig)})
+            map_yaml = os.path.join(os.path.dirname(self.file), 'map.yaml')
+            try:
+                self.grid = MapGrid.load(map_yaml)
+            except Exception as e:   # noqa: BLE001  without the map it still works, walls just count
+                self.get_logger().warn(f'no map for obstacle checks ({e}): walls near the route may count as obstacles')
+                self.grid = None
+            self.avoider = Avoider(self.points, self.avoid_cfg, self.grid)
+            self.decision = None
+            self.scan_xy, self.scan_odom, self.scan_time, self.scan_new = None, None, None, False
+            self.last_kind = ''
+            self.scan_min = gp('scan_min_range')
+            self.create_subscription(LaserScan, gp('scan_topic'), self.on_scan,
+                                     qos_profile_sensor_data)
             if gp('init_pose') == 'start':
                 self.init_xyyaw = self.points[0]
             elif gp('init_pose') == 'origin':
@@ -121,10 +155,61 @@ class Route(Node):
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return p.x, p.y, yaw
 
-    def send_initial_pose(self):
-        """Tell AMCL where the robot stands, until it answers with a position."""
-        if self.init_xyyaw is None or self.located:
+    def on_scan(self, scan: LaserScan):
+        """Lidar points into the map frame (where the route is) and the odom frame
+        (smooth: to tell if something moves), kept in scan order (avoid.py finds
+        blobs by order)."""
+        frames = []
+        for target in (self.map_frame, self.odom_frame):
+            try:
+                frames.append(self.tf.lookup_transform(target, scan.header.frame_id, Time()))
+            except TransformException:
+                frames.append(None)
+        if frames[0] is None:
             return
+        r = np.asarray(scan.ranges, dtype=np.float64)
+        a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
+        ok = np.isfinite(r) & (r > max(scan.range_min, self.scan_min))             & (r < min(scan.range_max, self.avoid_cfg.max_range))
+        r, a = r[ok], a[ok]
+
+        def to(t):
+            q, p = t.transform.rotation, t.transform.translation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            return np.column_stack((p.x + r * np.cos(a + yaw), p.y + r * np.sin(a + yaw)))
+        self.scan_xy = to(frames[0])
+        self.scan_odom = to(frames[1]) if frames[1] is not None else None
+        self.scan_time = self.get_clock().now().nanoseconds * 1e-9
+        self.scan_new = True
+
+    def avoid(self, now):
+        """Run the obstacle check on each new scan. Returns the latest decision."""
+        if self.scan_time is None or now - self.scan_time > 0.5:
+            self.decision = None                  # no lidar: pace_control blocks forward anyway
+            return None
+        if not self.scan_new:
+            return self.decision
+        self.scan_new = False
+        d = self.avoider.update(self.scan_xy, float(self.avoider.geom.s[self.follower.index]), now,
+                                self.scan_odom)
+        if d.offsets is not None:
+            self.follower.set_offsets(d.offsets)
+        if d.say:
+            self.say(d.say)
+        # every change of what it is doing goes to the log (demo.log), to find odd stops
+        kind = d.status.split(' ')[0] + (' STOP' if d.stop else '')
+        if kind != self.last_kind:
+            self.last_kind = kind
+            self.get_logger().info(f'obstacles: {d.status}{" -> STOP" if d.stop else ""}'
+                                   f' (at {self.avoider.geom.s[self.follower.index]:.1f} m of the route)')
+        self.decision = d
+        return d
+
+    def send_initial_pose(self):
+        """Tell AMCL where the robot stands, until it answers with a position
+        (and a few times after 'back at start', gamepad B)."""
+        if self.init_xyyaw is None or (self.located and self.reinit <= 0):
+            return
+        self.reinit = max(self.reinit - 1, 0)
         x, y, yaw = self.init_xyyaw
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = self.map_frame
@@ -138,11 +223,24 @@ class Route(Node):
 
     # ---------- commands ----------
     def on_joy(self, msg: Joy):
-        b = self.joy_button
-        pressed = 0 <= b < len(msg.buttons) and msg.buttons[b] == 1
-        if pressed and not self.prev_joy and self.mode == 'follow':
+        down = lambda b: 0 <= b < len(msg.buttons) and msg.buttons[b] == 1  # noqa: E731
+        a, b = down(self.joy_button), down(self.reset_button)
+        if a and not self.prev_joy and self.mode == 'follow':
             self.stop('Paused.') if self.active else self.start()
-        self.prev_joy = pressed
+        if b and not self.prev_reset and self.mode == 'follow':
+            self.back_to_start()
+        self.prev_joy, self.prev_reset = a, b
+
+    def back_to_start(self):
+        """The robot was carried back to the START mark: route from the top, and
+        tell AMCL it stands on the start again."""
+        self.stop()
+        self.follower = RouteFollower(self.points, self.cfg)
+        self.avoider = Avoider(self.points, self.avoid_cfg, self.grid)
+        self.decision = None
+        self.reinit = 3
+        self.send_initial_pose()
+        self.say('Back at start. Press A to go.')
 
     def on_cmd(self, msg: String):
         cmd = msg.data.strip().lower()
@@ -156,11 +254,15 @@ class Route(Node):
             self.start(from_beginning=True)
         elif cmd in ('stop', 'pause'):
             self.stop('Paused.')
+        elif cmd == 'home':
+            self.back_to_start()
 
     def start(self, from_beginning=False):
         if from_beginning or self.follower.s[-1] - self.follower.s[self.follower.index] \
                 <= self.cfg.goal_tolerance:
             self.follower = RouteFollower(self.points, self.cfg)   # finished: from the top
+            self.avoider = Avoider(self.points, self.avoid_cfg, self.grid)
+            self.decision = None
         if not self.located:
             self.say('I do not know where I am yet.')
             return
@@ -204,16 +306,24 @@ class Route(Node):
                 self.say('I lost my position. Waiting.')
             return
 
+        d = self.avoid(now)                    # obstacles: may shift the route sideways
         c = self.follower.update(*pose)
+        v, w = c.v, c.w
+        if d is not None:
+            if d.stop:
+                v = w = 0.0
+            else:
+                v, w = v * d.factor, w * d.factor
         self.status = (f'{c.state} {c.index}/{len(self.points)} | {c.xtrack:.2f} m off '
-                       f'| {c.remaining:.1f} m left | v {c.v:.2f} w {c.w:+.2f}')
+                       f'| {c.remaining:.1f} m left | v {v:.2f} w {w:+.2f}'
+                       + (f' | {d.status}' if d is not None and d.status else ''))
         if c.state == 'done':
             self.stop('We have arrived.')
         elif c.state == 'off_route':
             self.stop('I am off the route. Stopping.')
         else:
             out = Twist()
-            out.linear.x, out.angular.z = c.v, c.w
+            out.linear.x, out.angular.z = v, w
             self.cmd_pub.publish(out)
 
     def tick_record(self, pose):

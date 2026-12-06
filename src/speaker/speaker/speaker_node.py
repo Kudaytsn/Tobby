@@ -29,6 +29,11 @@ DEFAULT_PHRASES = [
     'Obstacle ahead. Going left.', 'Obstacle ahead. Going right.',
     # guide_nav
     'Almost there.', 'Stopped.', 'Trip cancelled.', 'Navigation is not ready yet.',
+    # guide_nav route (route_node.py, avoid.py)
+    'Route ready.', 'Starting the route.', 'We have arrived.', 'I am off the route. Stopping.',
+    'I lost my position. Waiting.', 'I do not know where I am yet.',
+    'Be careful, obstacle ahead.', 'Someone walking by.', 'Going around.',
+    'Back at start. Press A to go.',
     # sign_reader
     'Looking for signs.', 'I could not find any readable signs.',
     'Sign reading is not available.',
